@@ -1,0 +1,76 @@
+import { resizeBounds, resizeDirections, scaleBounds, type Bounds } from './geometry'
+import type { Handle } from './types'
+
+type Axis = 'x' | 'y'
+
+export type SnapGuide = {
+  axis: Axis
+  position: number
+  start: number
+  end: number
+}
+
+type Match = { offset: number; position: number; target: Bounds }
+
+function axisPoints(box: Bounds, axis: Axis) {
+  const size = axis === 'x' ? box.width : box.height
+  const start = box[axis]
+  return [start, start + size / 2, start + size]
+}
+
+function nearestMatch(points: number[], targets: Bounds[], axis: Axis, distance: number) {
+  let match: Match | undefined
+  for (const target of targets) {
+    for (const position of axisPoints(target, axis)) {
+      for (const point of points) {
+        const offset = position - point
+        if (Math.abs(offset) > distance || (match && Math.abs(offset) >= Math.abs(match.offset))) continue
+        match = { offset, position, target }
+      }
+    }
+  }
+  return match
+}
+
+function guide(axis: Axis, box: Bounds, match: Match): SnapGuide {
+  const cross = axis === 'x' ? 'y' : 'x'
+  const [start, , end] = axisPoints(box, cross)
+  const [targetStart, , targetEnd] = axisPoints(match.target, cross)
+  return { axis, position: match.position, start: Math.min(start, targetStart), end: Math.max(end, targetEnd) }
+}
+
+export function snapMove(box: Bounds, targets: Bounds[], distance: number) {
+  const x = nearestMatch(axisPoints(box, 'x'), targets, 'x', distance)
+  const y = nearestMatch(axisPoints(box, 'y'), targets, 'y', distance)
+  const snapped = { ...box, x: box.x + (x?.offset ?? 0), y: box.y + (y?.offset ?? 0) }
+  const guides: SnapGuide[] = []
+  if (x) guides.push(guide('x', snapped, x))
+  if (y) guides.push(guide('y', snapped, y))
+  return { box: snapped, guides }
+}
+
+export function snapResize(box: Bounds, handle: Handle, targets: Bounds[], distance: number, proportional: boolean) {
+  const direction = resizeDirections(handle)
+  const movingEdge = (bounds: Bounds, axis: Axis) => axisPoints(bounds, axis)[direction[axis] + 1]
+  const x = direction.x ? nearestMatch([movingEdge(box, 'x')], targets, 'x', distance) : undefined
+  const y = direction.y ? nearestMatch([movingEdge(box, 'y')], targets, 'y', distance) : undefined
+  if (!x && !y) return { box, guides: [] }
+
+  let snapped = box
+  if (proportional) {
+    const adjustmentX = x ? x.offset * direction.x / box.width : Infinity
+    const adjustmentY = y ? y.offset * direction.y / box.height : Infinity
+    const adjustment = Math.abs(adjustmentX) <= Math.abs(adjustmentY) ? adjustmentX : adjustmentY
+    if (!direction.x || !direction.y || Math.abs(adjustment) * Math.max(box.width, box.height) <= distance) {
+      snapped = scaleBounds(box, handle, 1 + adjustment)
+    }
+  } else {
+    snapped = resizeBounds(box, handle, x?.offset ?? 0, y?.offset ?? 0)
+  }
+
+  const guides: SnapGuide[] = []
+  const aligned = (match: Match, axis: Axis) => Math.abs(movingEdge(snapped, axis) - match.position) < 0.0001
+  if (x && aligned(x, 'x')) guides.push(guide('x', snapped, x))
+  if (y && aligned(y, 'y')) guides.push(guide('y', snapped, y))
+  return { box: snapped, guides }
+}
