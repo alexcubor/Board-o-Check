@@ -7,6 +7,7 @@ import { PropertiesPanel } from './components/PropertiesPanel'
 import { Sidebar } from './components/Sidebar'
 import { bridgeFile, useBoardBridge, type BoardCommand } from './boardBridge'
 import { captureCanvasView, restoreCanvasView, saveCanvasView, type CanvasView } from './canvasView'
+import { recordVariantEdits, scaleLayerVariants, switchCanvasVariant } from './canvasVariants'
 import { MAX_ERASER_SIZE, MIN_ERASER_SIZE, type BoardTool, type EraseStroke } from './eraser'
 import { exportPng, renderMergedLayers } from './exportPng'
 import { LayerRasterError } from './layerRaster'
@@ -41,7 +42,7 @@ import {
   transferFiles,
 } from './media'
 import { hasSavedBoard, loadCanvases, loadLayers, saveCanvases, saveLayers } from './storage'
-import type { BlendMode, BoardDocument as Doc, Camera, CanvasItem, Dimension, Editing, LayerItem } from './types'
+import type { BlendMode, BoardDocument as Doc, Camera, CanvasItem, CanvasVariant, Dimension, Editing, LayerItem } from './types'
 import { useBoardFolder, type FolderSession } from './useBoardFolder'
 
 const INITIAL_CAMERA: Camera = { x: -160, y: -120, zoom: 1 }
@@ -77,7 +78,7 @@ function insertLayersAbove(layers: LayerItem[], created: LayerItem[], anchor?: L
 }
 
 function copyLayer(layer: LayerItem, canvasId: string | null): LayerItem {
-  return { ...layer, id: crypto.randomUUID(), canvasId, mediaId: layer.mediaId ?? layer.id }
+  return { ...layer, id: crypto.randomUUID(), canvasId, mediaId: layer.mediaId ?? layer.id, variantStates: undefined }
 }
 
 function newCanvas(canvases: CanvasItem[], x: number, y: number): CanvasItem {
@@ -319,7 +320,7 @@ export function App() {
   const commitDoc = useCallback(
     (recipe: (doc: Doc) => Doc) => {
       const prev = { canvases: canvasesRef.current, layers: layersRef.current }
-      const next = recipe(prev)
+      const next = recordVariantEdits(prev, recipe(prev))
       history.current.past.push(prev)
       if (history.current.past.length > 100) history.current.past.shift()
       history.current.future = []
@@ -329,6 +330,53 @@ export function App() {
     },
     [applyDoc, saveFolder, pruneMedia],
   )
+
+  const activateCanvasVariant = useCallback((canvas: CanvasItem, variantId?: string, added?: CanvasVariant) => {
+    const updated = {
+      ...canvas,
+      variants: added ? [...(canvas.variants ?? []), added] : canvas.variants,
+      activeVariantId: variantId,
+    }
+    commitDoc((doc) => ({
+      canvases: doc.canvases.map((item) => item.id === canvas.id ? updated : item),
+      layers: switchCanvasVariant(doc.layers, canvas.id, variantId),
+    }))
+    clearPixelSelection()
+  }, [clearPixelSelection, commitDoc])
+
+  const addCanvasVariant = useCallback((canvasId: string) => {
+    const canvas = canvasesRef.current.find((item) => item.id === canvasId)
+    if (!canvas || openingRef.current || gestureBefore.current) return
+    const names = new Set(canvas.variants?.map(({ name }) => name))
+    let number = (canvas.variants?.length ?? 0) + 1
+    while (names.has(strings.variantNumber(number))) number++
+    const added = { id: crypto.randomUUID(), name: strings.variantNumber(number) }
+    activateCanvasVariant(canvas, added.id, added)
+  }, [activateCanvasVariant, openingRef])
+
+  const selectCanvasVariant = useCallback((canvasId: string, variantId?: string) => {
+    const canvas = canvasesRef.current.find((item) => item.id === canvasId)
+    if (!canvas || openingRef.current || gestureBefore.current || canvas.activeVariantId === variantId ||
+      (variantId && !canvas.variants?.some(({ id }) => id === variantId))) return
+    activateCanvasVariant(canvas, variantId)
+  }, [activateCanvasVariant, openingRef])
+
+  const renameCanvasVariant = useCallback((canvasId: string, variantId: string | undefined, rawName: string) => {
+    const name = rawName.trim()
+    const canvas = canvasesRef.current.find((item) => item.id === canvasId)
+    if (!name || !canvas || openingRef.current || gestureBefore.current) return
+    const previousName = variantId === undefined
+      ? canvas.defaultVariantName ?? strings.defaultVariant
+      : canvas.variants?.find(({ id }) => id === variantId)?.name
+    if (previousName === undefined || previousName === name) return
+    const updated = variantId === undefined
+      ? { ...canvas, defaultVariantName: name }
+      : { ...canvas, variants: canvas.variants?.map((variant) => variant.id === variantId ? { ...variant, name } : variant) }
+    commitDoc((doc) => ({
+      ...doc,
+      canvases: doc.canvases.map((item) => item.id === canvasId ? updated : item),
+    }))
+  }, [commitDoc, openingRef])
 
   const erasePixels = useCallback((id: string, mediaId: string, stroke: EraseStroke) => {
     const layer = layersRef.current.find((item) => item.id === id)
@@ -484,14 +532,15 @@ export function App() {
     const before = gestureBefore.current
     gestureBefore.current = null
     if (!before) return
-    const after = { canvases: canvasesRef.current, layers: layersRef.current }
+    const after = recordVariantEdits(before, { canvases: canvasesRef.current, layers: layersRef.current })
     if (sameDoc(before, after)) return
+    if (after.layers !== layersRef.current) onLiveLayers(after.layers)
     history.current.past.push(before)
     if (history.current.past.length > 100) history.current.past.shift()
     history.current.future = []
     saveFolder(after)
     void pruneMedia()
-  }, [saveFolder, pruneMedia])
+  }, [onLiveLayers, saveFolder, pruneMedia])
 
   const onGestureCancel = useCallback(() => {
     const before = gestureBefore.current
@@ -515,7 +564,7 @@ export function App() {
     const copy = { ...origin, id: crypto.randomUUID() }
     const children = currentLayers.filter((layer) => layer.canvasId === origin.id)
     onLiveUpdate([...canvasesRef.current, copy])
-    onLiveLayers([...currentLayers, ...children.map((layer) => copyLayer(layer, copy.id))])
+    onLiveLayers([...currentLayers, ...children.map((layer) => ({ ...copyLayer(layer, copy.id), variantStates: layer.variantStates }))])
     setSelection([copy.id])
     return copy
   }, [onLiveLayers, onLiveUpdate])
@@ -865,6 +914,49 @@ export function App() {
     switch (command.type) {
       case 'create_canvas':
         return createCanvas(command.name)
+      case 'duplicate_canvas': {
+        const source = canvasesRef.current.find(item => item.id === command.canvasId)
+        if (!source) throw new Error('Canvas not found.')
+        const { width = source.width, height = source.height, name = source.name + ' copy',
+          x = source.x + source.width + 80, y = source.y } = command
+        if (width < MIN_CANVAS || height < MIN_CANVAS) throw new Error('Canvas too small.')
+        const scale = (command.fit === 'contain' ? Math.min : Math.max)(width / source.width, height / source.height)
+        const canvas = { ...source, id: crypto.randomUUID(), name, x, y, width, height,
+          blur: source.blur === undefined ? undefined : source.blur * scale }
+        const copies = layersRef.current.filter(item => item.canvasId === source.id).map(layer => ({
+          ...copyLayer(layer, canvas.id),
+          x: width / 2 + (layer.x - source.width / 2) * scale,
+          y: height / 2 + (layer.y - source.height / 2) * scale,
+          width: layer.width * scale, height: layer.height * scale,
+          blur: layer.blur === undefined ? undefined : layer.blur * scale,
+          variantStates: layer.variantStates && scaleLayerVariants(layer.variantStates, scale,
+            (width - source.width * scale) / 2, (height - source.height * scale) / 2),
+        }))
+        commitDoc(doc => ({ canvases: [...doc.canvases, canvas], layers: [...doc.layers, ...copies] }))
+        setSelection([canvas.id])
+        revealBounds(canvas)
+        return canvas
+      }
+      case 'transform_element': {
+        const { id, x, y, width, height } = command
+        const layer = layersRef.current.find(item => item.id === id)
+        const patch: Partial<Bounds> = {}
+        if (x !== undefined) patch.x = x
+        if (y !== undefined) patch.y = y
+        if (width !== undefined) patch.width = width
+        if (height !== undefined) patch.height = height
+        if (!Object.keys(patch).length) throw new Error('Specify position or size.')
+        if (layer) {
+          if (width !== undefined && height !== undefined) throw new Error('Specify only one layer dimension.')
+          if (width !== undefined) patch.height = layer.height * width / layer.width
+          if (height !== undefined) patch.width = layer.width * height / layer.height
+        } else if ((width ?? MIN_CANVAS) < MIN_CANVAS || (height ?? MIN_CANVAS) < MIN_CANVAS) {
+          throw new Error('Canvas too small.')
+        }
+        const item = updateElement(id, patch)
+        if (!item) throw new Error('Element not found.')
+        return { id, x: item.x, y: item.y, width: item.width, height: item.height }
+      }
       case 'rename_element': {
         const { id, name } = command
         const renamed = rename(id, name)
@@ -1183,6 +1275,8 @@ export function App() {
         onRenameStart={(id) => setEditing({ id, where: 'canvas' })}
         onRename={rename}
         onRenameCancel={() => setEditing(null)}
+        onSelectVariant={selectCanvasVariant}
+        onRenameVariant={renameCanvasVariant}
         onZoomBy={zoomBy}
         onZoomReset={zoomReset}
         onFit={fit}
@@ -1193,9 +1287,9 @@ export function App() {
         item={selectedItem}
         selectionCount={selection.length}
         onExport={(item) => exportPng(item, { canvases, layers }, { mediaUrls, viewport: viewportRef.current })}
-        onRename={rename}
-        onMove={(id, axis, value) => updateElement(id, { [axis]: value })}
-        onResize={resizeElement}
+        onAddVariant={addCanvasVariant}
+        onSelectVariant={selectCanvasVariant}
+        onRenameVariant={renameCanvasVariant}
         onBlend={setBlend}
         onPreviewBlend={previewBlend}
         onBlurChange={(id, blur) => updateElement(id, { blur })}

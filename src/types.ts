@@ -1,5 +1,20 @@
 import type { EraseStroke } from './eraser'
 
+export type CanvasVariant = { id: string; name: string }
+
+export type LayerVariantState = {
+  x: number
+  y: number
+  width: number
+  height: number
+  hidden: boolean
+}
+
+export type LayerVariants = {
+  base: LayerVariantState
+  overrides: Record<string, Partial<LayerVariantState>>
+}
+
 export type CanvasItem = {
   id: string
   name: string
@@ -8,6 +23,9 @@ export type CanvasItem = {
   width: number
   height: number
   blur?: number
+  variants?: CanvasVariant[]
+  activeVariantId?: string
+  defaultVariantName?: string
 }
 
 export const BLEND_MODES = [
@@ -42,6 +60,7 @@ export type LayerItem = {
   pixelMaskId?: string
   hidden?: boolean
   blur?: number
+  variantStates?: LayerVariants
 }
 
 export type BoardDocument = {

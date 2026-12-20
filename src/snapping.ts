@@ -39,9 +39,9 @@ function guide(axis: Axis, box: Bounds, match: Match): SnapGuide {
   return { axis, position: match.position, start: Math.min(start, targetStart), end: Math.max(end, targetEnd) }
 }
 
-export function snapMove(box: Bounds, targets: Bounds[], distance: number) {
-  const x = nearestMatch(axisPoints(box, 'x'), targets, 'x', distance)
-  const y = nearestMatch(axisPoints(box, 'y'), targets, 'y', distance)
+export function snapMove(box: Bounds, targets: Bounds[], distance: number, axis?: Axis) {
+  const x = axis === 'y' ? undefined : nearestMatch(axisPoints(box, 'x'), targets, 'x', distance)
+  const y = axis === 'x' ? undefined : nearestMatch(axisPoints(box, 'y'), targets, 'y', distance)
   const snapped = { ...box, x: box.x + (x?.offset ?? 0), y: box.y + (y?.offset ?? 0) }
   const guides: SnapGuide[] = []
   if (x) guides.push(guide('x', snapped, x))

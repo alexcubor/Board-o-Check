@@ -8,6 +8,7 @@ import { hasTransferFiles, isMediaFile, transferFiles } from '../media'
 import type { PixelSelection } from '../pixelSelection'
 import { snapMove, snapResize, type SnapGuide } from '../snapping'
 import type { BlendMode, Camera, CanvasItem, Dimension, Editing, Handle, LayerItem } from '../types'
+import { CanvasVariantSlider } from './CanvasVariantSlider'
 import { LayerNode } from './LayerNode'
 import { NameField } from './NameField'
 import { SelectionSize } from './SelectionSize'
@@ -20,6 +21,15 @@ const PINCH_ZOOM_SPEED = 0.01
 const WHEEL_ZOOM_SPEED = 0.0025
 const SNAP_DISTANCE = 6
 const DRAG_DISTANCE = 4
+
+function capturePointer(element: HTMLElement | null, pointerId: number) {
+  if (!element || element.hasPointerCapture(pointerId)) return
+  try {
+    element.setPointerCapture(pointerId)
+  } catch {
+    // The pointer can already be gone if the gesture ends immediately.
+  }
+}
 
 function canvasAtPoint(canvases: CanvasItem[], x: number, y: number, preferredId: string | null) {
   const contains = (canvas: CanvasItem) =>
@@ -57,6 +67,7 @@ type GroupMove = {
   zoom: number
   clickedId: string
   previous: string[]
+  additive: boolean
   origins: (CanvasItem | LayerItem)[]
 }
 
@@ -91,7 +102,7 @@ type Gesture =
   | GroupMove
   | GroupResize
   | { type: 'pan'; pointerId: number; lastX: number; lastY: number }
-  | (Transform & { type: 'pending-move' })
+  | (Transform & { type: 'pending-move'; additiveSelection?: string[] })
   | (Transform & { type: 'move' })
   | (Transform & { type: 'resize'; handle: Handle })
 
@@ -175,6 +186,8 @@ type BoardProps = {
   onRenameStart: (id: string) => void
   onRename: (id: string, value: string) => void
   onRenameCancel: () => void
+  onSelectVariant: (canvasId: string, variantId?: string) => void
+  onRenameVariant: (canvasId: string, variantId: string | undefined, name: string) => void
   onZoomBy: (factor: number) => void
   onZoomReset: () => void
   onFit: () => void
@@ -215,6 +228,8 @@ export function Board({
   onRenameStart,
   onRename,
   onRenameCancel,
+  onSelectVariant,
+  onRenameVariant,
   onZoomBy,
   onZoomReset,
   onFit,
@@ -247,7 +262,6 @@ export function Board({
     onGestureEnd,
     onGestureCancel,
     onDuplicateElement,
-    onRenameStart,
     onDropMedia,
   })
   callbacks.current = {
@@ -260,7 +274,6 @@ export function Board({
     onGestureEnd,
     onGestureCancel,
     onDuplicateElement,
-    onRenameStart,
     onDropMedia,
   }
 
@@ -317,6 +330,13 @@ export function Board({
 
   useEffect(() => {
     let lastMove: PointerEvent | undefined
+    let moveAxis: 'x' | 'y' | undefined
+
+    function axisForMove(dx: number, dy: number, shift: boolean) {
+      if (!shift) moveAxis = undefined
+      else moveAxis ??= Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y'
+      return moveAxis
+    }
 
     const finishGesture = (cancelled: boolean) => {
       const current = gesture.current
@@ -339,6 +359,7 @@ export function Board({
       setShortcutGesture(null)
       setParentLocked(false)
       lastMove = undefined
+      moveAxis = undefined
       const element = viewportRef.current
       if (element?.hasPointerCapture(current.pointerId)) {
         element.releasePointerCapture(current.pointerId)
@@ -353,7 +374,9 @@ export function Board({
       if (active?.type === 'pending-select') {
         callbacks.current.onSelectionChange(clickSelection(active.previous, active.canvasId, active.additive))
       } else if (active?.type === 'pending-group') {
-        callbacks.current.onSelectionChange([active.clickedId])
+        callbacks.current.onSelectionChange(clickSelection(active.previous, active.clickedId, active.additive))
+      } else if (active?.type === 'pending-move' && active.additiveSelection) {
+        callbacks.current.onSelectionChange(clickSelection(active.additiveSelection, active.origin.id, true))
       }
       finishGesture(false)
     }
@@ -369,11 +392,11 @@ export function Board({
     const updateModifiers = (event: KeyboardEvent) => {
       if (event.key === 'Alt' || event.code.startsWith('Alt')) setAltPressed(event.altKey)
       const current = gesture.current
-      if (
-        lastMove && (current?.type === 'resize' || current?.type === 'group-resize' || (current?.type === 'move' && 'canvasId' in current.origin)) &&
-        (event.key === 'Meta' || event.key === 'Control')
-      ) {
-        move(lastMove, event.metaKey || event.ctrlKey)
+      const shiftMove = event.key === 'Shift' && (current?.type === 'move' || current?.type === 'group-move')
+      const modifiedTransform = (event.key === 'Meta' || event.key === 'Control') &&
+        (current?.type === 'resize' || current?.type === 'group-resize' || (current?.type === 'move' && 'canvasId' in current.origin))
+      if (lastMove && (shiftMove || modifiedTransform)) {
+        move(lastMove, event.metaKey || event.ctrlKey, event.shiftKey)
       }
     }
 
@@ -396,7 +419,7 @@ export function Board({
       finishGesture(true)
     }
 
-    const move = (event: PointerEvent, modified = event.metaKey || event.ctrlKey) => {
+    const move = (event: PointerEvent, modified = event.metaKey || event.ctrlKey, shift = event.shiftKey) => {
       const current = gesture.current
       if (!current || current.pointerId !== event.pointerId) return
       const cameraNow = cameraRef.current
@@ -446,11 +469,10 @@ export function Board({
 
       if (current.type === 'pending-group' || current.type === 'group-move') {
         const { startX, startY, zoom } = current
-        const dx = Math.round((event.clientX - startX) / zoom)
-        const dy = Math.round((event.clientY - startY) / zoom)
         let { origins } = current
         if (current.type === 'pending-group') {
           if (Math.hypot(event.clientX - startX, event.clientY - startY) < DRAG_DISTANCE) return
+          capturePointer(viewportRef.current, current.pointerId)
           callbacks.current.onGestureStart()
           if (event.altKey) {
             origins = origins.map(callbacks.current.onDuplicateElement)
@@ -459,7 +481,13 @@ export function Board({
           }
           gesture.current = { ...current, type: 'group-move', origins }
         }
-        const positions = new Map(origins.map((item) => [item.id, { x: item.x + dx, y: item.y + dy }]))
+        lastMove = event
+        const dx = (event.clientX - startX) / zoom
+        const dy = (event.clientY - startY) / zoom
+        const axis = axisForMove(dx, dy, shift)
+        const x = axis === 'y' ? 0 : Math.round(dx)
+        const y = axis === 'x' ? 0 : Math.round(dy)
+        const positions = new Map(origins.map((item) => [item.id, { x: item.x + x, y: item.y + y }]))
         const translate = <T extends CanvasItem | LayerItem>(item: T): T => {
           const position = positions.get(item.id)
           return position ? { ...item, ...position } : item
@@ -475,7 +503,9 @@ export function Board({
 
       if (current.type === 'pending-move') {
         if (Math.hypot(event.clientX - current.startX, event.clientY - current.startY) < DRAG_DISTANCE) return
+        capturePointer(viewportRef.current, current.pointerId)
         callbacks.current.onGestureStart()
+        if (current.additiveSelection) callbacks.current.onSelectionChange([current.origin.id])
         const origin = event.altKey ? callbacks.current.onDuplicateElement(current.origin) : current.origin
         if (event.altKey) setCursorMode('duplicate')
         gesture.current = { ...current, type: 'move', origin }
@@ -504,6 +534,7 @@ export function Board({
 
       const dx = (event.clientX - active.startX) / active.zoom
       const dy = (event.clientY - active.startY) / active.zoom
+      const axis = active.type === 'move' ? axisForMove(dx, dy, shift) : undefined
       const { origin } = active
       const canvasesNow = canvasesRef.current
       const layersNow = layersRef.current
@@ -518,7 +549,10 @@ export function Board({
         if (!modified) {
           const viewport = viewportRef.current?.getBoundingClientRect()
           if (!viewport) return
-          const point = screenToWorld(cameraNow, event.clientX - viewport.left, event.clientY - viewport.top)
+          const point = screenToWorld(cameraNow,
+            (axis === 'y' ? active.startX : event.clientX) - viewport.left,
+            (axis === 'x' ? active.startY : event.clientY) - viewport.top,
+          )
           canvas = canvasAtPoint(canvasesNow, point.x, point.y, currentLayer.canvasId)
         }
       }
@@ -535,8 +569,8 @@ export function Board({
       const distance = SNAP_DISTANCE / cameraNow.zoom
       const proposed = active.type === 'move'
         ? {
-            x: origin.x + Math.round(dx) + (source?.x ?? 0) - (canvas?.x ?? 0),
-            y: origin.y + Math.round(dy) + (source?.y ?? 0) - (canvas?.y ?? 0),
+            x: origin.x + (axis === 'y' ? 0 : Math.round(dx)) + (source?.x ?? 0) - (canvas?.x ?? 0),
+            y: origin.y + (axis === 'x' ? 0 : Math.round(dy)) + (source?.y ?? 0) - (canvas?.y ?? 0),
             width: origin.width,
             height: origin.height,
           }
@@ -544,7 +578,7 @@ export function Board({
           ? resizeProportionally(origin, active.handle, dx, dy, modified)
           : resizeBounds(origin, active.handle, Math.round(dx), Math.round(dy), modified)
       const { box, guides } = active.type === 'move'
-        ? snapMove(proposed, targets, distance)
+        ? snapMove(proposed, targets, distance, axis)
         : snapResize(proposed, active.handle, targets, distance, isLayer, modified)
 
       setSnapGuides(canvas ? guides.map((guide) => {
@@ -586,11 +620,7 @@ export function Board({
   }, [cameraRef, canvasesRef, layersRef, viewportRef])
 
   function capture(event: ReactPointerEvent) {
-    try {
-      viewportRef.current?.setPointerCapture(event.pointerId)
-    } catch {
-      // The pointer can already be gone if the gesture ends immediately.
-    }
+    capturePointer(viewportRef.current, event.pointerId)
   }
 
   function startPan(event: ReactPointerEvent) {
@@ -613,7 +643,7 @@ export function Board({
   function onViewportPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     if (gesture.current) return
     const target = event.target as Element
-    if (target.closest('button, input, [data-handle], .zoom-hud, .board-tools')) return
+    if (target.closest('button, input, [data-handle], .zoom-hud, .board-tools, .frame-variants')) return
     finishPropertyEdit()
     if (event.button === 1) event.preventDefault()
     if (event.button === 1 || spaceRef.current) {
@@ -621,25 +651,17 @@ export function Board({
       return
     }
     if (event.button !== 0) return
-    if (tools.tool === 'eraser') {
+    const frameLabel = target.closest('.frame-label')
+    if (tools.tool === 'eraser' && !frameLabel) {
       startErase(event)
-      return
-    }
-    if (event.detail === 2 && target.closest('.frame-label')) {
-      const id = target.closest<HTMLElement>('.frame-anchor')?.dataset.id
-      if (id) callbacks.current.onRenameStart(id)
       return
     }
 
     const currentCamera = cameraRef.current
     if (!currentCamera) return
     const item = itemAtPoint(event.clientX, event.clientY)
-    const moveItem = item && ('canvasId' in item || target.closest('.frame-label'))
+    const moveItem = item && ('canvasId' in item || frameLabel)
     if (item && moveItem) {
-      if (event.shiftKey) {
-        onSelectionChange(clickSelection(selection, item.id, true))
-        return
-      }
       if (selection.length > 1 && selection.includes(item.id)) {
         const origins = [
           ...canvasesRef.current.filter((canvas) => selectedIds.has(canvas.id)),
@@ -654,12 +676,13 @@ export function Board({
           zoom: currentCamera.zoom,
           previous: selection,
           clickedId: item.id,
+          additive: event.shiftKey,
           origins,
         }
-        capture(event)
+        if (isLayer(item)) capture(event)
         return
       }
-      onSelectionChange([item.id])
+      if (!event.shiftKey) onSelectionChange([item.id])
       startMove(event, item, currentCamera.zoom)
       return
     }
@@ -830,8 +853,9 @@ export function Board({
       startY: event.clientY,
       origin,
       zoom,
+      additiveSelection: event.shiftKey ? selection : undefined,
     }
-    capture(event)
+    if (isLayer(origin)) capture(event)
   }
 
   function showNote(message: string) {
@@ -936,7 +960,7 @@ export function Board({
       onPointerMove={(event) => {
         if (tools.tool !== 'eraser') return
         const target = event.target as Element
-        if (target.closest('.board-tools, .zoom-hud, button, input, [data-handle], .group-resize-edge')) {
+        if (target.closest('.board-tools, .zoom-hud, button, input, [data-handle], .group-resize-edge, .frame-variants')) {
           setEraserPosition(null)
           return
         }
@@ -988,7 +1012,12 @@ export function Board({
             aria-label={canvas.name}
             style={{ left, top, width, height }}
           >
-            <div className="frame-label">
+            <CanvasVariantSlider canvas={canvas} maxWidth={width} onSelect={onSelectVariant} onRename={onRenameVariant} />
+            <div className="frame-label" onDoubleClick={(event) => {
+              if (!gesture.current && !spaceRef.current && !event.altKey && !event.shiftKey && !event.metaKey && !event.ctrlKey) {
+                onRenameStart(canvas.id)
+              }
+            }}>
               {editingHere ? (
                 <NameField
                   initial={canvas.name}

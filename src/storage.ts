@@ -1,5 +1,5 @@
 import { readEraseStrokes } from './eraser'
-import { isBlendMode, type BlendMode, type CanvasItem, type LayerItem } from './types'
+import { isBlendMode, type BlendMode, type CanvasItem, type CanvasVariant, type LayerItem, type LayerVariants, type LayerVariantState } from './types'
 
 const STORAGE_KEY = 'board:canvases'
 const LAYER_KEY = 'board:layers'
@@ -33,7 +33,48 @@ function isCanvas(value: unknown): value is CanvasItem {
 }
 
 export function readCanvas(value: unknown): CanvasItem | null {
-  return isCanvas(value) ? { ...value, blur: readBlur(value.blur) } : null
+  if (!isCanvas(value)) return null
+  const variants = new Map<string, CanvasVariant>()
+  if (Array.isArray(value.variants)) {
+    for (const variant of value.variants) {
+      if (variant && typeof variant.id === 'string' && variant.id && typeof variant.name === 'string' && variant.name.trim()) {
+        variants.set(variant.id, { id: variant.id, name: variant.name })
+      }
+    }
+  }
+  return {
+    ...value,
+    blur: readBlur(value.blur),
+    variants: variants.size ? [...variants.values()] : undefined,
+    activeVariantId: value.activeVariantId && variants.has(value.activeVariantId) ? value.activeVariantId : undefined,
+    defaultVariantName: typeof value.defaultVariantName === 'string' ? value.defaultVariantName.trim() || undefined : undefined,
+  }
+}
+
+function readVariantState(value: unknown): Partial<LayerVariantState> {
+  if (!value || typeof value !== 'object') return {}
+  const state = value as Partial<LayerVariantState>
+  const result: Partial<LayerVariantState> = {}
+  for (const key of ['x', 'y', 'width', 'height'] as const) {
+    const number = state[key]
+    if (typeof number === 'number' && Number.isFinite(number) &&
+      ((key !== 'width' && key !== 'height') || number > 0)) result[key] = number
+  }
+  if (typeof state.hidden === 'boolean') result.hidden = state.hidden
+  return result
+}
+
+function readLayerVariants(value: unknown): LayerVariants | undefined {
+  if (!value || typeof value !== 'object') return
+  const { base, overrides } = value as Partial<LayerVariants>
+  const { x, y, width, height, hidden } = readVariantState(base)
+  if (x === undefined || y === undefined || width === undefined || height === undefined || hidden === undefined ||
+    !overrides || typeof overrides !== 'object' || Array.isArray(overrides)) return
+  const entries = Object.entries(overrides).flatMap(([id, value]) => {
+    const state = readVariantState(value)
+    return Object.keys(state).length ? [[id, state] as const] : []
+  })
+  if (entries.length) return { base: { x, y, width, height, hidden }, overrides: Object.fromEntries(entries) }
 }
 
 export function loadCanvases(): CanvasItem[] {
@@ -79,6 +120,7 @@ export function readLayer(value: unknown): LayerItem | null {
   const hidden = item.hidden === true ? true : undefined
   return {
     id, mediaId, canvasId, kind, name, x, y, width, height, blendMode, hidden, blur: readBlur(item.blur),
+    variantStates: canvasId === null ? undefined : readLayerVariants(item.variantStates),
     pixelMaskId: typeof item.pixelMaskId === 'string' && item.pixelMaskId ? item.pixelMaskId : undefined,
     eraseStrokes: kind === 'image' ? readEraseStrokes(item.eraseStrokes) : undefined,
   }

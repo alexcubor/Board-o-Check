@@ -5,6 +5,8 @@ export type BridgeMedia = { name: string; type: string; base64: string }
 export type BoardCommand =
   | { type: 'get_board' }
   | { type: 'create_canvas'; name?: string }
+  | { type: 'duplicate_canvas'; canvasId: string; name?: string; width?: number; height?: number; x?: number; y?: number; fit?: 'cover' | 'contain' }
+  | { type: 'transform_element'; id: string; x?: number; y?: number; width?: number; height?: number }
   | { type: 'rename_element'; id: string; name: string }
   | { type: 'add_media'; canvasId?: string; name?: string; x?: number; y?: number; media: BridgeMedia }
   | { type: 'set_layer_visibility'; layerId: string; visible: boolean }

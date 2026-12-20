@@ -360,6 +360,108 @@ button.canvas-disclosure:hover {
   width: 180px;
 }
 
+.frame-variants {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 21px);
+  z-index: 1;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  padding-bottom: 18px;
+}
+
+.frame-variants::before {
+  position: absolute;
+  inset-inline: var(--variant-inset);
+  bottom: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #101015;
+  content: '';
+}
+
+.frame-variant-stop {
+  position: relative;
+  min-width: 0;
+}
+
+.frame-variant-stop button {
+  display: block;
+  width: 100%;
+  padding: 1px min(5px, 12%);
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+}
+
+.frame-variant-stop span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.frame-variant-stop::after {
+  position: absolute;
+  left: 50%;
+  bottom: -11px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--dim);
+  transform: translateX(-50%);
+  pointer-events: none;
+  content: '';
+}
+
+.frame-variant-stop button:hover,
+.frame-variant-stop button[aria-pressed='true'] {
+  color: var(--text);
+}
+
+.frame-variant-stop .name-input {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  padding-inline: min(3px, 10%);
+  text-align: center;
+}
+
+.frame-variant-range {
+  position: absolute;
+  bottom: 0;
+  left: var(--variant-inset);
+  width: calc(100% - 2 * var(--variant-inset));
+  height: 18px;
+  margin: 0;
+  appearance: none;
+  background: transparent;
+  cursor: ew-resize;
+}
+
+.frame-variant-range::-webkit-slider-runnable-track {
+  height: 18px;
+}
+
+.frame-variant-range::-webkit-slider-thumb {
+  width: var(--variant-thumb);
+  height: 14px;
+  margin-top: 2px;
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent-on);
+}
+
+.frame-variant-range::-moz-range-thumb {
+  width: var(--variant-thumb);
+  height: 14px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent-on);
+}
+
 .handle {
   position: absolute;
   z-index: 3;
@@ -915,41 +1017,23 @@ button.canvas-disclosure:hover {
 }
 
 .property-fields {
+  --row: 22px;
   display: grid;
   align-content: start;
-  gap: 7px;
+  gap: 10px;
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
-  padding: 0 5px 5px;
+  padding: 2px 7px 7px;
+  font-size: 12px;
 }
 
 .property-fields label {
   display: grid;
   min-width: 0;
-  gap: 2px;
+  gap: 4px;
   color: var(--dim);
-}
-
-.property-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 3px 4px;
-}
-
-.property-grid label {
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  font-size: 10px;
-}
-
-.property-grid label > span {
-  padding: 0 2px;
-}
-
-.property-grid .property-input {
-  text-align: center;
 }
 
 .scrub-slider {
@@ -1008,7 +1092,7 @@ button.canvas-disclosure:hover {
 .effect-remove {
   min-width: 0;
   height: var(--row);
-  padding: 0 4px;
+  padding: 0 6px;
   border: 1px solid transparent;
   border-radius: 3px;
   background: var(--widget);
@@ -1028,8 +1112,8 @@ button.canvas-disclosure:hover {
 
 .property-effects {
   display: grid;
-  gap: 3px;
-  padding: 0 4px 4px;
+  gap: 5px;
+  padding: 0 6px 6px;
   border-radius: var(--radius);
   box-shadow: inset 0 0 0 1px rgb(27 27 27 / 50%);
 }
@@ -1037,14 +1121,51 @@ button.canvas-disclosure:hover {
 .property-effects h3 {
   display: flex;
   align-items: center;
-  height: 20px;
-  margin: 0 -4px;
-  padding: 0 7px;
+  height: var(--row);
+  margin: 0 -6px;
+  padding: 0 8px;
   border-radius: 3px 3px 0 0;
   background: rgb(27 27 27 / 50%);
   color: var(--dim);
   font-size: inherit;
   font-weight: 600;
+}
+
+.variant-chips {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+}
+
+.variant-chip {
+  max-width: 100%;
+  min-height: var(--row);
+  padding: 1px 7px;
+  border: 0;
+  border-radius: 3px;
+  background: var(--widget);
+  color: var(--text);
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.variant-chip:hover {
+  background: var(--widget-hi);
+}
+
+.variant-chips .name-input {
+  height: var(--row);
+  padding: 0 6px;
+}
+
+.variant-chip[aria-pressed='true'] {
+  background: var(--accent);
+}
+
+.variant-add-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .effect-add {
@@ -1073,7 +1194,7 @@ button.canvas-disclosure:hover {
 .effect-row {
   display: flex;
   align-items: flex-end;
-  gap: 4px;
+  gap: 6px;
 }
 
 .effect-row label {
@@ -1089,12 +1210,12 @@ button.canvas-disclosure:hover {
 .blend-field {
   display: flex;
   align-items: flex-start;
-  gap: 4px;
+  gap: 6px;
   color: var(--dim);
 }
 
 .blend-field > span {
-  padding-top: 2px;
+  padding-top: 4px;
 }
 
 .blend-menu {
@@ -1109,7 +1230,7 @@ button.canvas-disclosure:hover {
   gap: 4px;
   width: 100%;
   height: var(--row);
-  padding: 0 4px;
+  padding: 0 6px;
   border: 0;
   border-radius: 3px;
   background: var(--widget);

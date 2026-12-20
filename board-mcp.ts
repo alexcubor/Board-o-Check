@@ -80,6 +80,22 @@ function createServer(send: (command: BoardCommand) => Promise<unknown>, root: s
     annotations: { destructiveHint: false },
   }, (args) => run(() => ({ type: 'create_canvas', ...args })))
 
+  const size = z.number().int().min(80).max(32768).optional()
+  server.registerTool('duplicate_canvas', {
+    description: 'Duplicate a canvas with all layers. Uniform centered scaling, cover by default. Position is the new top left in board pixels.',
+    inputSchema: { canvasId: id, name: name.optional(), x: coordinate.optional(), y: coordinate.optional(),
+      width: size, height: size, fit: z.enum(['cover', 'contain']).optional() },
+    annotations: { destructiveHint: false },
+  }, args => run(() => ({ type: 'duplicate_canvas', ...args })))
+
+  const position = z.number().finite().min(-100000).max(100000).optional()
+  const dimension = z.number().finite().min(1).max(32768).optional()
+  server.registerTool('transform_element', {
+    description: 'Set top-left position or dimensions in pixels. Layers use canvas-relative coordinates and one dimension to keep proportions. Canvas resize keeps layers unchanged.',
+    inputSchema: { id, x: position, y: position, width: dimension, height: dimension },
+    annotations: { destructiveHint: false },
+  }, args => run(() => ({ type: 'transform_element', ...args })))
+
   server.registerTool('rename_element', {
     description: 'Rename a canvas, image layer, or video layer by ID. Use get_board to find IDs.',
     inputSchema: { id, name },

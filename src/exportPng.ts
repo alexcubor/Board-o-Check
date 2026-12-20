@@ -1,3 +1,4 @@
+import { canvasVariantChoices, switchCanvasVariant } from './canvasVariants'
 import { fitLayerMedia, layerScreenBox, touchesCanvasEdge, type Bounds } from './geometry'
 import { strings } from './i18n'
 import { applyEraser, clipWithPixelMask, LayerRasterError, loadMedia, loadPixelMask, surface, type RasterSources } from './layerRaster'
@@ -11,6 +12,11 @@ type SavePicker = (options: {
   types: { description: string; accept: Record<string, string[]> }[]
   excludeAcceptAllOption: boolean
 }) => Promise<FileSystemFileHandle>
+
+type ExportPickers = Window & {
+  showSaveFilePicker?: SavePicker
+  showDirectoryPicker?: (options: { id: string; mode: 'readwrite' }) => Promise<FileSystemDirectoryHandle>
+}
 
 function drawMedia(context: CanvasRenderingContext2D, media: Awaited<ReturnType<typeof loadMedia>>, box: Bounds, cover: boolean, blur = 0) {
   const fit = fitLayerMedia(box, media.width, media.height, cover)
@@ -131,19 +137,7 @@ export async function renderMergedLayers(layers: LayerItem[], canvases: CanvasIt
   }
 }
 
-export async function exportPng(item: CanvasItem | LayerItem, doc: BoardDocument, source: RasterSources) {
-  const base = item.name.replace(/[<>:"/\\|?*\p{Cc}]/gu, '_').trim().replace(/\.png$/i, '').replace(/[. ]+$/, '')
-  const name = (base || strings.image) + '.png'
-  const windowWithPicker = window as Window & { showSaveFilePicker?: SavePicker }
-  if (!windowWithPicker.showSaveFilePicker) throw new PngExportError(strings.exportPickerUnavailable)
-  const file = await windowWithPicker.showSaveFilePicker({
-    id: 'board-export',
-    suggestedName: name,
-    types: [{ description: 'PNG', accept: { 'image/png': ['.png'] } }],
-    excludeAcceptAllOption: true,
-  })
-  const blob = await renderPng(item, doc, source)
-
+async function writePng(file: FileSystemFileHandle, blob: Blob) {
   const writer = await file.createWritable()
   try {
     await writer.write(blob)
@@ -152,4 +146,63 @@ export async function exportPng(item: CanvasItem | LayerItem, doc: BoardDocument
     await writer.abort().catch(() => undefined)
     throw error
   }
+}
+
+function cleanFilename(name: string) {
+  return name.replace(/[<>:"/\\|?*\p{Cc}]/gu, '_').trim().replace(/[. ]+$/, '')
+}
+
+const filenameEncoder = new TextEncoder()
+
+function shortenFilename(name: string, maxBytes: number) {
+  const bytes = filenameEncoder.encode(name)
+  if (bytes.length <= maxBytes) return name
+  return new TextDecoder().decode(bytes.subarray(0, maxBytes), { stream: true }).trimEnd()
+}
+
+async function availableVariantFilename(directory: FileSystemDirectoryHandle, canvas: string, variant: string) {
+  for (let index = 1; ; index++) {
+    const extension = index === 1 ? '.png' : ` (${index}).png`
+    const suffix = ' ' + shortenFilename(variant, 210) + extension
+    const name = shortenFilename(canvas, 255 - filenameEncoder.encode(suffix).length) + suffix
+    try {
+      await directory.getFileHandle(name)
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'NotFoundError') return name
+      if (!(error instanceof DOMException && error.name === 'TypeMismatchError')) throw error
+    }
+  }
+}
+
+export async function exportPng(item: CanvasItem | LayerItem, doc: BoardDocument, source: RasterSources) {
+  const base = cleanFilename(item.name.trim().replace(/\.png$/i, '')) || strings.image
+  const pickers = window as ExportPickers
+  if (!('canvasId' in item) && item.variants?.length) {
+    if (!pickers.showDirectoryPicker) throw new PngExportError(strings.exportPickerUnavailable)
+    const directory = await pickers.showDirectoryPicker({ id: 'board-export-variants', mode: 'readwrite' })
+    const variants = canvasVariantChoices(item)
+    let saved = 0
+    for (const [index, variant] of variants.entries()) {
+      try {
+        const layers = switchCanvasVariant(doc.layers, item.id, variant.id)
+        const blob = await renderPng(item, { ...doc, layers }, source)
+        const name = await availableVariantFilename(directory, base, cleanFilename(variant.name) || strings.variantNumber(index + 1))
+        await writePng(await directory.getFileHandle(name, { create: true }), blob)
+        saved++
+      } catch {
+        throw new PngExportError(strings.exportVariantFailed(saved, variants.length, variant.name))
+      }
+    }
+    return saved
+  }
+
+  if (!pickers.showSaveFilePicker) throw new PngExportError(strings.exportPickerUnavailable)
+  const file = await pickers.showSaveFilePicker({
+    id: 'board-export',
+    suggestedName: base + '.png',
+    types: [{ description: 'PNG', accept: { 'image/png': ['.png'] } }],
+    excludeAcceptAllOption: true,
+  })
+  await writePng(file, await renderPng(item, doc, source))
+  return 1
 }
