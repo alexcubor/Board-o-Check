@@ -4,6 +4,18 @@ const STORAGE_KEY = 'board:canvases'
 const LAYER_KEY = 'board:layers'
 const LEGACY_VIDEO_KEY = 'board:videos'
 
+export function hasSavedBoard() {
+  try {
+    return [STORAGE_KEY, LAYER_KEY, LEGACY_VIDEO_KEY].some((key) => localStorage.getItem(key) !== null)
+  } catch {
+    return false
+  }
+}
+
+function readBlur(value: unknown) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
 function isCanvas(value: unknown): value is CanvasItem {
   if (!value || typeof value !== 'object') return false
   const item = value as CanvasItem
@@ -19,13 +31,17 @@ function isCanvas(value: unknown): value is CanvasItem {
   )
 }
 
+export function readCanvas(value: unknown): CanvasItem | null {
+  return isCanvas(value) ? { ...value, blur: readBlur(value.blur) } : null
+}
+
 export function loadCanvases(): CanvasItem[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return []
     const parsed: unknown = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
-    return parsed.filter(isCanvas)
+    return parsed.flatMap((item) => readCanvas(item) ?? [])
   } catch {
     return []
   }
@@ -35,13 +51,13 @@ export function saveCanvases(canvases: CanvasItem[]) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(canvases))
 }
 
-function readLayer(value: unknown): LayerItem | null {
+export function readLayer(value: unknown): LayerItem | null {
   if (!value || typeof value !== 'object') return null
   const item = value as Partial<LayerItem>
   const { id, canvasId, name, x, y, width, height } = item
   if (
     typeof id !== 'string' ||
-    typeof canvasId !== 'string' ||
+    (canvasId !== null && typeof canvasId !== 'string') ||
     typeof name !== 'string' ||
     typeof x !== 'number' ||
     typeof y !== 'number' ||
@@ -59,7 +75,8 @@ function readLayer(value: unknown): LayerItem | null {
   const kind = item.kind === 'image' || item.kind === 'video' ? item.kind : 'video'
   const blendMode: BlendMode = isBlendMode(item.blendMode) ? item.blendMode : 'normal'
   const mediaId = typeof item.mediaId === 'string' ? item.mediaId : undefined
-  return { id, mediaId, canvasId, kind, name, x, y, width, height, blendMode }
+  const hidden = item.hidden === true ? true : undefined
+  return { id, mediaId, canvasId, kind, name, x, y, width, height, blendMode, hidden, blur: readBlur(item.blur) }
 }
 
 export function loadLayers(): LayerItem[] {

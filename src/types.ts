@@ -5,6 +5,7 @@ export type CanvasItem = {
   y: number
   width: number
   height: number
+  blur?: number
 }
 
 export const BLEND_MODES = [
@@ -24,25 +25,10 @@ export const BLEND_MODES = [
 
 export type BlendMode = (typeof BLEND_MODES)[number]
 
-export const BLEND_LABELS: Record<BlendMode, string> = {
-  normal: 'Обычный',
-  multiply: 'Умножение',
-  screen: 'Экран',
-  overlay: 'Перекрытие',
-  darken: 'Затемнение',
-  lighten: 'Осветление',
-  'color-dodge': 'Осветление основы',
-  'color-burn': 'Затемнение основы',
-  'hard-light': 'Жёсткий свет',
-  'soft-light': 'Мягкий свет',
-  difference: 'Разница',
-  exclusion: 'Исключение',
-}
-
 export type LayerItem = {
   id: string
   mediaId?: string
-  canvasId: string
+  canvasId: string | null
   kind: 'image' | 'video'
   name: string
   x: number
@@ -50,6 +36,13 @@ export type LayerItem = {
   width: number
   height: number
   blendMode: BlendMode
+  hidden?: boolean
+  blur?: number
+}
+
+export type BoardDocument = {
+  canvases: CanvasItem[]
+  layers: LayerItem[]
 }
 
 export function isBlendMode(value: unknown): value is BlendMode {
@@ -63,6 +56,8 @@ export type Camera = {
 }
 
 export type Handle = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw'
+
+export type Dimension = 'width' | 'height'
 
 export type Editing = {
   id: string

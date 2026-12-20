@@ -1,5 +1,6 @@
+import { strings } from '../i18n'
 import { useRef, useState, type MouseEvent } from 'react'
-import { layerScreenBox } from '../geometry'
+import type { layerScreenBox } from '../geometry'
 import type { BlendMode, LayerItem } from '../types'
 
 type LayerNodeProps = {
@@ -7,13 +8,16 @@ type LayerNodeProps = {
   blendMode: BlendMode
   src: string | undefined
   ready: boolean
-  zoom: number
+  box: ReturnType<typeof layerScreenBox>
   selected: boolean
+  flush: boolean
+  blur: number
 }
 
-export function LayerNode({ layer, blendMode, src, ready, zoom, selected }: LayerNodeProps) {
+export function LayerNode({ layer, blendMode, src, ready, box, selected, flush, blur }: LayerNodeProps) {
   const mediaRef = useRef<HTMLVideoElement>(null)
   const [playing, setPlaying] = useState(false)
+  const mediaStyle = { mixBlendMode: blendMode, filter: blur ? `blur(${blur}px)` : undefined }
   function togglePlay(event: MouseEvent<HTMLButtonElement>) {
     event.stopPropagation()
     const media = mediaRef.current
@@ -24,12 +28,11 @@ export function LayerNode({ layer, blendMode, src, ready, zoom, selected }: Laye
 
   return (
     <div
-      className={selected ? 'layer-item is-selected' : 'layer-item'}
+      className={['layer-item', selected && 'is-selected', flush && 'is-flush', blur > 0 && 'has-blur'].filter(Boolean).join(' ')}
       data-testid="layer"
       data-layer-id={layer.id}
       data-kind={layer.kind}
-      style={layerScreenBox(layer, zoom)}
-      title={layer.name}
+      style={box}
       onDragStart={(event) => event.preventDefault()}
     >
       {src ? (
@@ -40,22 +43,22 @@ export function LayerNode({ layer, blendMode, src, ready, zoom, selected }: Laye
             src={src}
             playsInline
             preload="metadata"
-            style={{ mixBlendMode: blendMode }}
+            style={mediaStyle}
             onPlay={() => setPlaying(true)}
             onPause={() => setPlaying(false)}
             onEnded={() => setPlaying(false)}
           />
         ) : (
-          <img className="layer-media" src={src} alt={layer.name} draggable={false} style={{ mixBlendMode: blendMode }} />
+          <img className="layer-media" src={src} alt={layer.name} draggable={false} style={mediaStyle} />
         )
       ) : (
-        <div className="layer-fallback">{ready ? 'Файл не найден' : 'Загрузка…'}</div>
+        <div className="layer-fallback">{ready ? strings.missingFile : strings.loading}</div>
       )}
       {src && layer.kind === 'video' && (
         <button
           type="button"
           className={playing ? 'video-toggle is-playing' : 'video-toggle'}
-          aria-label={playing ? 'Пауза' : 'Смотреть'}
+          aria-label={playing ? strings.pause : strings.play}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={togglePlay}
         >

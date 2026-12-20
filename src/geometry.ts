@@ -1,3 +1,4 @@
+import { strings } from './i18n'
 import type { Camera, CanvasItem, Handle } from './types'
 
 export const MIN_ZOOM = 0.05
@@ -9,12 +10,22 @@ export const DEFAULT_CANVAS_HEIGHT = 600
 export type Bounds = Pick<CanvasItem, 'x' | 'y' | 'width' | 'height'>
 
 export function layerScreenBox({ x, y, width, height }: Bounds, zoom: number) {
+  const left = Math.round(x * zoom)
+  const top = Math.round(y * zoom)
   return {
-    left: Math.round(x * zoom),
-    top: Math.round(y * zoom),
-    width: Math.max(1, Math.round(width * zoom)),
-    height: Math.max(1, Math.round(height * zoom)),
+    left,
+    top,
+    width: Math.max(1, Math.round((x + width) * zoom) - left),
+    height: Math.max(1, Math.round((y + height) * zoom) - top),
   }
+}
+
+export function touchesCanvasEdge(layer: Bounds, canvas: Bounds) {
+  const tolerance = 0.000001
+  return Math.abs(layer.x) < tolerance ||
+    Math.abs(layer.y) < tolerance ||
+    Math.abs(layer.x + layer.width - canvas.width) < tolerance ||
+    Math.abs(layer.y + layer.height - canvas.height) < tolerance
 }
 
 export function clamp(value: number, min: number, max: number) {
@@ -85,40 +96,42 @@ export function resizeDirections(handle: Handle) {
   }
 }
 
-export function resizeBounds(origin: Bounds, handle: Handle, dx: number, dy: number) {
+export function resizeBounds(origin: Bounds, handle: Handle, dx: number, dy: number, centered = false) {
   const direction = resizeDirections(handle)
-  const width = direction.x ? Math.max(MIN_CANVAS, origin.width + direction.x * dx) : origin.width
-  const height = direction.y ? Math.max(MIN_CANVAS, origin.height + direction.y * dy) : origin.height
+  const multiplier = centered ? 2 : 1
+  const width = direction.x ? Math.max(MIN_CANVAS, origin.width + direction.x * dx * multiplier) : origin.width
+  const height = direction.y ? Math.max(MIN_CANVAS, origin.height + direction.y * dy * multiplier) : origin.height
   return {
-    x: origin.x + (direction.x < 0 ? origin.width - width : 0),
-    y: origin.y + (direction.y < 0 ? origin.height - height : 0),
+    x: origin.x + (origin.width - width) * (centered ? 0.5 : Number(direction.x < 0)),
+    y: origin.y + (origin.height - height) * (centered ? 0.5 : Number(direction.y < 0)),
     width,
     height,
   }
 }
 
-export function scaleBounds(origin: Bounds, handle: Handle, scale: number) {
+export function scaleBounds(origin: Bounds, handle: Handle, scale: number, centered = false) {
   const direction = resizeDirections(handle)
   const factor = Math.max(scale, 1 / Math.min(origin.width, origin.height))
   const width = origin.width * factor
   const height = origin.height * factor
   return {
-    x: origin.x + (origin.width - width) * (1 - direction.x) / 2,
-    y: origin.y + (origin.height - height) * (1 - direction.y) / 2,
+    x: origin.x + (origin.width - width) * (centered ? 0.5 : (1 - direction.x) / 2),
+    y: origin.y + (origin.height - height) * (centered ? 0.5 : (1 - direction.y) / 2),
     width,
     height,
   }
 }
 
-export function resizeProportionally(origin: Bounds, handle: Handle, dx: number, dy: number) {
+export function resizeProportionally(origin: Bounds, handle: Handle, dx: number, dy: number, centered = false) {
   const direction = resizeDirections(handle)
   const x = direction.x * origin.width
   const y = direction.y * origin.height
   // Project the pointer movement onto the handle's scaling direction.
-  return scaleBounds(origin, handle, 1 + (dx * x + dy * y) / (x * x + y * y))
+  const change = (dx * x + dy * y) / (x * x + y * y)
+  return scaleBounds(origin, handle, 1 + change * (centered ? 2 : 1), centered)
 }
 
-export function fitCamera(items: CanvasItem[], viewportWidth: number, viewportHeight: number): Camera {
+export function fitCamera(items: Bounds[], viewportWidth: number, viewportHeight: number): Camera {
   let minX = Infinity
   let minY = Infinity
   let maxX = -Infinity
@@ -151,6 +164,6 @@ export function fitCamera(items: CanvasItem[], viewportWidth: number, viewportHe
 export function nextCanvasName(items: CanvasItem[]) {
   const used = new Set(items.map((item) => item.name))
   let index = 1
-  while (used.has(`Холст ${index}`)) index += 1
-  return `Холст ${index}`
+  while (used.has(`${strings.canvas} ${index}`)) index += 1
+  return `${strings.canvas} ${index}`
 }

@@ -1,3 +1,4 @@
+import { strings } from './i18n'
 const DB_NAME = 'board'
 const DB_VERSION = 1
 const STORE = 'videos'
@@ -66,7 +67,7 @@ function openDb() {
       if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE)
     }
     request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error ?? new Error('Не удалось открыть хранилище видео'))
+    request.onerror = () => reject(request.error ?? new Error(strings.storeOpenError))
   })
 }
 
@@ -76,7 +77,7 @@ export async function saveVideoBlob(id: string, blob: Blob) {
     const tx = db.transaction(STORE, 'readwrite')
     tx.objectStore(STORE).put(blob, id)
     tx.oncomplete = () => resolve()
-    tx.onerror = () => reject(tx.error ?? new Error('Не удалось сохранить видео'))
+    tx.onerror = () => reject(tx.error ?? new Error(strings.storeSaveError))
   })
   db.close()
 }
@@ -96,7 +97,7 @@ export async function loadVideoBlobs(ids: string[]) {
         pending -= 1
         if (pending === 0) resolve(found)
       }
-      request.onerror = () => reject(request.error ?? new Error('Не удалось прочитать видео'))
+      request.onerror = () => reject(request.error ?? new Error(strings.storeReadError))
     }
   })
   db.close()
@@ -109,7 +110,7 @@ export async function listVideoIds() {
     const tx = db.transaction(STORE, 'readonly')
     const request = tx.objectStore(STORE).getAllKeys()
     request.onsuccess = () => resolve(request.result.map(String))
-    request.onerror = () => reject(request.error ?? new Error('Не удалось прочитать список видео'))
+    request.onerror = () => reject(request.error ?? new Error(strings.storeListError))
   })
   db.close()
   return ids
@@ -121,7 +122,7 @@ export async function deleteVideoBlob(id: string) {
     const tx = db.transaction(STORE, 'readwrite')
     tx.objectStore(STORE).delete(id)
     tx.oncomplete = () => resolve()
-    tx.onerror = () => reject(tx.error ?? new Error('Не удалось удалить видео'))
+    tx.onerror = () => reject(tx.error ?? new Error(strings.storeDeleteError))
   })
   db.close()
 }

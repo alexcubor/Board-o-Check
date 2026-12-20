@@ -7,6 +7,7 @@ export type BoardCommand =
   | { type: 'create_canvas'; name?: string }
   | { type: 'rename_element'; id: string; name: string }
   | { type: 'add_media'; canvasId?: string; name?: string; x?: number; y?: number; media: BridgeMedia }
+  | { type: 'set_layer_visibility'; layerId: string; visible: boolean }
   | { type: 'replace_image'; layerId: string; media: BridgeMedia }
 
 export function bridgeFile({ name, type, base64 }: BridgeMedia) {

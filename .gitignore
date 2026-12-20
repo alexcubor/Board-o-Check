@@ -2,3 +2,11 @@ node_modules
 dist
 .DS_Store
 *.local
+/build/macos/
+
+.env
+.env.*
+!.env.example
+board.json
+Холсты/
+Вне холстов/

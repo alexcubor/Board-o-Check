@@ -28,7 +28,7 @@ async function loadMedia(path: string, root: string, imageOnly = false): Promise
     const subpath = relative(directory, file)
     return subpath && subpath !== '..' && !subpath.startsWith(`..${sep}`) && !isAbsolute(subpath)
   })
-  if (!allowed) throw new Error('Put the file in the Board workspace or Codex generated_images directory.')
+  if (!allowed) throw new Error('Put the file in the project workspace or Codex generated_images directory.')
 
   const ext = extname(file).toLowerCase()
   const type = imageTypes.get(ext) ?? (imageOnly ? undefined : videoTypes.get(ext))
@@ -54,10 +54,10 @@ async function loadMedia(path: string, root: string, imageOnly = false): Promise
 }
 
 function createServer(send: (command: BoardCommand) => Promise<unknown>, root: string) {
-  const server = new McpServer({ name: 'Board', version: '0.1.0' })
+  const server = new McpServer({ name: 'Board’o’Check', version: '0.1.0' })
   const name = z.string().trim().min(1).max(80)
   const id = z.string().min(1).max(128)
-  const path = z.string().min(1).max(4096).describe('Absolute path within the Board workspace or Codex generated_images.')
+  const path = z.string().min(1).max(4096).describe('Absolute path within the project workspace or Codex generated_images.')
   const coordinate = z.number().finite().int().min(-100_000).max(100_000)
 
   async function run(command: () => BoardCommand | Promise<BoardCommand>) {
@@ -70,7 +70,7 @@ function createServer(send: (command: BoardCommand) => Promise<unknown>, root: s
   }
 
   server.registerTool('get_board', {
-    description: 'List the open Board document, its canvases and media layers, their IDs and geometry, and current selection.',
+    description: 'List the open Board’o’Check document, its canvases and media layers, their IDs and geometry, hidden layers, and current selection. Layers with hidden: true are invisible.',
     annotations: { readOnlyHint: true },
   }, () => run(() => ({ type: 'get_board' })))
 
@@ -91,6 +91,12 @@ function createServer(send: (command: BoardCommand) => Promise<unknown>, root: s
     inputSchema: { path, canvasId: id.optional(), name: name.optional(), x: coordinate.optional(), y: coordinate.optional() },
     annotations: { destructiveHint: false },
   }, ({ path: file, ...args }) => run(async () => ({ type: 'add_media', ...args, media: await loadMedia(file, root) })))
+
+  server.registerTool('set_layer_visibility', {
+    description: 'Show or hide an image or video layer by ID. Use get_board to find IDs. Hidden layers are kept in the document.',
+    inputSchema: { layerId: id, visible: z.boolean() },
+    annotations: { destructiveHint: false, idempotentHint: true },
+  }, (args) => run(() => ({ type: 'set_layer_visibility', ...args })))
 
   server.registerTool('replace_image', {
     description: 'Replace an image or video layer with a local image. Keep the layer ID, name, size, position, order and blend mode. Undo restores the previous media.',
@@ -133,15 +139,15 @@ export function boardMcp(): Plugin {
       })
 
       function send(command: BoardCommand): Promise<unknown> {
-        if (activeRequest) throw new Error('Board is processing another request. Retry shortly.')
+        if (activeRequest) throw new Error('Board’o’Check is processing another request. Retry shortly.')
         const client = Array.from(clients).at(-1)
         if (!client || client.socket.readyState !== 1) {
-          throw new Error('Open the Board browser tab and wait for it to load.')
+          throw new Error('Open the Board’o’Check browser tab and wait for it to load.')
         }
         return new Promise((resolve, reject) => {
           const id = randomUUID()
-          const onClose = () => finish('The Board tab disconnected. Check get_board before retrying a change.')
-          const timer = setTimeout(() => finish('The Board tab did not respond. Check get_board before retrying a change.'), 25_000)
+          const onClose = () => finish('The Board’o’Check tab disconnected. Check get_board before retrying a change.')
+          const timer = setTimeout(() => finish('The Board’o’Check tab did not respond. Check get_board before retrying a change.'), 25_000)
           function finish(error?: string, result?: unknown) {
             clearTimeout(timer)
             client?.socket.off('close', onClose)

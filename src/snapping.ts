@@ -49,7 +49,7 @@ export function snapMove(box: Bounds, targets: Bounds[], distance: number) {
   return { box: snapped, guides }
 }
 
-export function snapResize(box: Bounds, handle: Handle, targets: Bounds[], distance: number, proportional: boolean) {
+export function snapResize(box: Bounds, handle: Handle, targets: Bounds[], distance: number, proportional: boolean, centered = false) {
   const direction = resizeDirections(handle)
   const movingEdge = (bounds: Bounds, axis: Axis) => axisPoints(bounds, axis)[direction[axis] + 1]
   const x = direction.x ? nearestMatch([movingEdge(box, 'x')], targets, 'x', distance) : undefined
@@ -62,10 +62,10 @@ export function snapResize(box: Bounds, handle: Handle, targets: Bounds[], dista
     const adjustmentY = y ? y.offset * direction.y / box.height : Infinity
     const adjustment = Math.abs(adjustmentX) <= Math.abs(adjustmentY) ? adjustmentX : adjustmentY
     if (!direction.x || !direction.y || Math.abs(adjustment) * Math.max(box.width, box.height) <= distance) {
-      snapped = scaleBounds(box, handle, 1 + adjustment)
+      snapped = scaleBounds(box, handle, 1 + adjustment * (centered ? 2 : 1), centered)
     }
   } else {
-    snapped = resizeBounds(box, handle, x?.offset ?? 0, y?.offset ?? 0)
+    snapped = resizeBounds(box, handle, x?.offset ?? 0, y?.offset ?? 0, centered)
   }
 
   const guides: SnapGuide[] = []

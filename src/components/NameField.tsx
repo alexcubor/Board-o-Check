@@ -1,3 +1,4 @@
+import { strings } from '../i18n'
 import { useEffect, useRef } from 'react'
 
 type NameFieldProps = {
@@ -28,7 +29,7 @@ export function NameField({ initial, onCommit, onCancel }: NameFieldProps) {
       defaultValue={initial}
       maxLength={80}
       spellCheck={false}
-      aria-label="Название холста"
+      aria-label={strings.canvasName}
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}

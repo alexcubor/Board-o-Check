@@ -1,5 +1,8 @@
+import { strings } from './i18n'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Board } from './components/Board'
+import { FolderControls } from './components/FolderControls'
+import { PropertiesPanel } from './components/PropertiesPanel'
 import { Sidebar } from './components/Sidebar'
 import { bridgeFile, useBoardBridge, type BoardCommand } from './boardBridge'
 import {
@@ -7,6 +10,7 @@ import {
   DEFAULT_CANVAS_HEIGHT,
   DEFAULT_CANVAS_WIDTH,
   fitCamera,
+  MIN_CANVAS,
   MIN_ZOOM,
   nextCanvasName,
   placeVideo,
@@ -24,28 +28,39 @@ import {
   probeVideo,
   saveVideoBlob,
 } from './media'
-import { loadCanvases, loadLayers, saveCanvases, saveLayers } from './storage'
-import type { BlendMode, Camera, CanvasItem, Editing, LayerItem } from './types'
-
-type Doc = {
-  canvases: CanvasItem[]
-  layers: LayerItem[]
-}
+import { hasSavedBoard, loadCanvases, loadLayers, saveCanvases, saveLayers } from './storage'
+import type { BlendMode, BoardDocument as Doc, Camera, CanvasItem, Dimension, Editing, LayerItem } from './types'
+import { useBoardFolder, type FolderSession } from './useBoardFolder'
 
 const INITIAL_CAMERA: Camera = { x: -160, y: -120, zoom: 1 }
+
+function newCanvas(canvases: CanvasItem[], x: number, y: number): CanvasItem {
+  return {
+    id: crypto.randomUUID(),
+    name: nextCanvasName(canvases),
+    x,
+    y,
+    width: DEFAULT_CANVAS_WIDTH,
+    height: DEFAULT_CANVAS_HEIGHT,
+  }
+}
 
 function sameDoc(a: Doc, b: Doc) {
   return JSON.stringify(a) === JSON.stringify(b)
 }
 
 export function App() {
-  const [canvases, setCanvases] = useState<CanvasItem[]>(loadCanvases)
+  const [newBoard] = useState(() => !hasSavedBoard())
+  const [canvases, setCanvases] = useState(() => newBoard ? [newCanvas([], 0, 0)] : loadCanvases())
   const [layers, setLayers] = useState<LayerItem[]>(loadLayers)
   const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({})
   const [mediaReady, setMediaReady] = useState(false)
-  const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null)
+  const [selection, setSelection] = useState(() => newBoard ? canvases.map((canvas) => canvas.id) : [])
+  const primaryId = selection.at(-1)
+  const selectedId = canvases.find((canvas) => canvas.id === primaryId)?.id ?? null
+  const selectedLayerId = layers.find((layer) => layer.id === primaryId)?.id ?? null
   const [blendPreview, setBlendPreview] = useState<{ id: string; blendMode: BlendMode } | null>(null)
+  const [blurPreview, setBlurPreview] = useState<{ id: string; value: number } | null>(null)
   const [camera, setCamera] = useState<Camera>(INITIAL_CAMERA)
   const [editing, setEditing] = useState<Editing>(null)
   const [spacePressed, setSpacePressed] = useState(false)
@@ -53,6 +68,7 @@ export function App() {
   const canvasesRef = useRef(canvases)
   const layersRef = useRef(layers)
   const cameraRef = useRef(camera)
+  const selectionRef = useRef(selection)
   const selectedIdRef = useRef(selectedId)
   const selectedLayerIdRef = useRef(selectedLayerId)
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -60,10 +76,12 @@ export function App() {
   const pendingMediaIds = useRef(new Set<string>())
   const gestureBefore = useRef<Doc | null>(null)
   const fitted = useRef(false)
+  const folderSession = useRef<FolderSession | null>(null)
 
   canvasesRef.current = canvases
   layersRef.current = layers
   cameraRef.current = camera
+  selectionRef.current = selection
   selectedIdRef.current = selectedId
   selectedLayerIdRef.current = selectedLayerId
 
@@ -77,10 +95,13 @@ export function App() {
 
   const pruneMedia = useCallback(async () => {
     try {
-      const stored = await listVideoIds()
+      const session = folderSession.current
+      const stored = session ? [...session.media.keys()] : await listVideoIds()
       const keep = referencedVideoIds()
       const removed = stored.filter((id) => !keep.has(id))
-      await Promise.all(removed.map((id) => deleteVideoBlob(id)))
+      if (session) removed.forEach((id) => session.media.delete(id))
+      else await Promise.all(removed.map((id) => deleteVideoBlob(id)))
+      if (folderSession.current !== session) return
       setMediaUrls((current) => {
         let changed = false
         const next = { ...current }
@@ -96,11 +117,6 @@ export function App() {
       // Playback still works for files already in memory.
     }
   }, [referencedVideoIds])
-
-  useEffect(() => {
-    saveCanvases(canvases)
-    saveLayers(layers)
-  }, [canvases, layers])
 
   useEffect(() => {
     let cancel = false
@@ -142,7 +158,7 @@ export function App() {
 
   useEffect(() => {
     if (fitted.current) return
-    const saved = canvasesRef.current
+    const saved = [...canvasesRef.current, ...layersRef.current.filter((layer) => layer.canvasId === null && !layer.hidden)]
     if (saved.length === 0) return
     const { width, height } = viewportSize()
     if (width < 10 || height < 10) return
@@ -158,9 +174,38 @@ export function App() {
     setCanvases(next.canvases)
     setLayers(next.layers)
     setEditing(null)
-    setSelectedId((id) => (id && next.canvases.some((canvas) => canvas.id === id) ? id : null))
-    setSelectedLayerId((id) => (id && next.layers.some((layer) => layer.id === id) ? id : null))
+    const ids = new Set([...next.canvases, ...next.layers].map((item) => item.id))
+    setSelection((current) => current.filter((id) => ids.has(id)))
   }, [])
+
+  const readDocument = useCallback(() => ({ canvases: canvasesRef.current, layers: layersRef.current }), [])
+
+  const openFolderDocument = useCallback((doc: Doc, media: Map<string, Blob>) => {
+    const urls = Object.fromEntries([...media].map(([id, blob]) => [id, URL.createObjectURL(blob)]))
+    setMediaUrls((current) => {
+      Object.values(current).forEach((url) => URL.revokeObjectURL(url))
+      return urls
+    })
+    history.current = { past: [], future: [] }
+    applyDoc(doc)
+    setSelection([])
+    setBlendPreview(null)
+    setBlurPreview(null)
+    const bounds = [...doc.canvases, ...doc.layers.filter((layer) => layer.canvasId === null && !layer.hidden)]
+    const { width, height } = viewportSize()
+    const next = bounds.length ? fitCamera(bounds, width, height) : INITIAL_CAMERA
+    cameraRef.current = next
+    setCamera(next)
+  }, [applyDoc, viewportSize])
+
+  const folder = useBoardFolder({ session: folderSession, ready: mediaReady, readDocument, onOpen: openFolderDocument })
+  const { save: saveFolder, openingRef } = folder
+
+  useEffect(() => {
+    if (folderSession.current) return
+    saveCanvases(canvases)
+    saveLayers(layers)
+  }, [canvases, layers])
 
   const commitDoc = useCallback(
     (recipe: (doc: Doc) => Doc) => {
@@ -170,9 +215,10 @@ export function App() {
       if (history.current.past.length > 100) history.current.past.shift()
       history.current.future = []
       applyDoc(next)
+      saveFolder(next)
       void pruneMedia()
     },
-    [applyDoc, pruneMedia],
+    [applyDoc, saveFolder, pruneMedia],
   )
 
   const onCamera = useCallback((next: Camera) => {
@@ -204,15 +250,51 @@ export function App() {
     history.current.past.push(before)
     if (history.current.past.length > 100) history.current.past.shift()
     history.current.future = []
+    saveFolder(after)
     void pruneMedia()
-  }, [pruneMedia])
+  }, [saveFolder, pruneMedia])
+
+  const onGestureCancel = useCallback(() => {
+    const before = gestureBefore.current
+    gestureBefore.current = null
+    if (before) applyDoc(before)
+  }, [applyDoc])
+
+  const duplicateElement = useCallback((origin: CanvasItem | LayerItem) => {
+    const currentLayers = layersRef.current
+    const copyLayer = (layer: LayerItem, canvasId: string | null): LayerItem => ({
+      ...layer,
+      id: crypto.randomUUID(),
+      canvasId,
+      mediaId: layer.mediaId ?? layer.id,
+    })
+
+    if ('canvasId' in origin) {
+      const index = currentLayers.findIndex((layer) => layer.id === origin.id)
+      if (index < 0) return origin
+      const copy = copyLayer(currentLayers[index], origin.canvasId)
+      const next = currentLayers.slice()
+      next.splice(index + 1, 0, copy)
+      onLiveLayers(next)
+      setSelection([copy.id])
+      return copy
+    }
+
+    const copy = { ...origin, id: crypto.randomUUID() }
+    const children = currentLayers.filter((layer) => layer.canvasId === origin.id)
+    onLiveUpdate([...canvasesRef.current, copy])
+    onLiveLayers([...currentLayers, ...children.map((layer) => copyLayer(layer, copy.id))])
+    setSelection([copy.id])
+    return copy
+  }, [onLiveLayers, onLiveUpdate])
 
   const restore = useCallback(
     (next: Doc) => {
       applyDoc(next)
+      saveFolder(next)
       void pruneMedia()
     },
-    [applyDoc, pruneMedia],
+    [applyDoc, saveFolder, pruneMedia],
   )
 
   const undo = useCallback(() => {
@@ -238,7 +320,7 @@ export function App() {
       anchor ? anchor.x + anchor.width + 80 : currentCamera.x + viewWidth / 2 / currentCamera.zoom - width / 2,
     )
     const y = Math.round(anchor ? anchor.y : currentCamera.y + viewHeight / 2 / currentCamera.zoom - height / 2)
-    return { id: crypto.randomUUID(), name: nextCanvasName(canvasesRef.current), x, y, width, height }
+    return newCanvas(canvasesRef.current, x, y)
   }, [viewportSize])
 
   const revealNewCanvas = useCallback(({ x, y, width, height }: CanvasItem) => {
@@ -255,16 +337,21 @@ export function App() {
     })
   }, [onCamera, viewportSize])
 
+  const targetCanvas = useCallback(() => {
+    const layer = layersRef.current.find((item) => item.id === selectedLayerIdRef.current)
+    return layer ? layer.canvasId : selectedIdRef.current
+  }, [])
+
   const createCanvas = useCallback((name?: string) => {
-    const selected = canvasesRef.current.find((canvas) => canvas.id === selectedIdRef.current)
+    const canvasId = targetCanvas()
+    const selected = canvasesRef.current.find((canvas) => canvas.id === canvasId)
     const canvas = makeCanvas(selected)
     if (name) canvas.name = name
     commitDoc((doc) => ({ ...doc, canvases: [...doc.canvases, canvas] }))
-    setSelectedId(canvas.id)
-    setSelectedLayerId(null)
+    setSelection([canvas.id])
     revealNewCanvas(canvas)
     return canvas
-  }, [commitDoc, makeCanvas, revealNewCanvas])
+  }, [commitDoc, makeCanvas, revealNewCanvas, targetCanvas])
 
   const focusCanvas = useCallback(
     (id: string) => {
@@ -277,34 +364,28 @@ export function App() {
         x: canvas.x + canvas.width / 2 - width / 2 / current.zoom,
         y: canvas.y + canvas.height / 2 - height / 2 / current.zoom,
       })
-      setSelectedId(id)
-      setSelectedLayerId(null)
+      setSelection([id])
     },
     [onCamera, viewportSize],
   )
 
-  const removeCanvas = useCallback(
-    (id: string) => {
-      commitDoc((doc) => ({
-        canvases: doc.canvases.filter((canvas) => canvas.id !== id),
-        layers: doc.layers.filter((layer) => layer.canvasId !== id),
-      }))
-      setSelectedId((current) => (current === id ? null : current))
-      setEditing((current) => (current?.id === id ? null : current))
-    },
-    [commitDoc],
-  )
-
-  const removeLayer = useCallback(
-    (id: string) => {
-      commitDoc((doc) => ({ ...doc, layers: doc.layers.filter((layer) => layer.id !== id) }))
-      setSelectedLayerId((current) => (current === id ? null : current))
-    },
-    [commitDoc],
-  )
+  const removeSelected = useCallback(() => {
+    const ids = new Set(selectionRef.current)
+    if (!ids.size) return
+    commitDoc((doc) => ({
+      canvases: doc.canvases.filter((canvas) => !ids.has(canvas.id)),
+      layers: doc.layers.filter((layer) => !ids.has(layer.id) && (layer.canvasId === null || !ids.has(layer.canvasId))),
+    }))
+    setSelection([])
+    setEditing(null)
+  }, [commitDoc])
 
   const previewBlend = useCallback((id: string, blendMode: BlendMode | null) => {
     setBlendPreview(blendMode ? { id, blendMode } : null)
+  }, [])
+
+  const previewBlur = useCallback((id: string, value: number | null) => {
+    setBlurPreview((current) => value === null ? (current?.id === id ? null : current) : { id, value })
   }, [])
 
   const setBlend = useCallback(
@@ -319,52 +400,114 @@ export function App() {
     [commitDoc],
   )
 
+  const setLayerVisibility = useCallback(
+    (id: string, visible: boolean) => {
+      const current = layersRef.current.find((layer) => layer.id === id)
+      if (!current) return
+      if (visible === !current.hidden) return current
+      const next = { ...current, hidden: !visible || undefined }
+      commitDoc((doc) => ({
+        ...doc,
+        layers: doc.layers.map((layer) => (layer.id === id ? next : layer)),
+      }))
+      return next
+    },
+    [commitDoc],
+  )
+
+  const reorderLayerAt = useCallback(
+    (id: string, targetId: string, side: 'before' | 'after') => {
+      if (id === targetId) return
+      const current = layersRef.current
+      const layer = current.find((item) => item.id === id)
+      if (!layer) return
+      const siblings = current.filter((item) => item.canvasId === layer.canvasId)
+      const ordered = siblings.filter((item) => item.id !== id)
+      const target = ordered.findIndex((item) => item.id === targetId)
+      if (target < 0) return
+      // The tree is displayed front to back, reversing the document order.
+      ordered.splice(target + (side === 'before' ? 1 : 0), 0, layer)
+      if (ordered.every((item, index) => item === siblings[index])) return
+      let index = 0
+      const next = current.map((item) => item.canvasId === layer.canvasId ? ordered[index++] : item)
+      commitDoc((doc) => ({ ...doc, layers: next }))
+    },
+    [commitDoc],
+  )
+
   const reorderLayer = useCallback(
     (id: string, direction: 'up' | 'down') => {
       const current = layersRef.current
       const index = current.findIndex((layer) => layer.id === id)
       if (index < 0) return
-
-      const layer = current[index]
       const step = direction === 'up' ? 1 : -1
       for (let neighbor = index + step; neighbor >= 0 && neighbor < current.length; neighbor += step) {
-        if (current[neighbor].canvasId !== layer.canvasId) continue
-        const next = current.slice()
-        next[index] = current[neighbor]
-        next[neighbor] = layer
-        commitDoc((doc) => ({ ...doc, layers: next }))
+        if (current[neighbor].canvasId !== current[index].canvasId) continue
+        reorderLayerAt(id, current[neighbor].id, direction === 'up' ? 'before' : 'after')
         return
       }
     },
+    [reorderLayerAt],
+  )
+
+  const updateElement = useCallback(
+    (id: string, patch: Partial<Pick<CanvasItem, 'name' | 'x' | 'y' | 'width' | 'height' | 'blur'>>) => {
+      const layer = layersRef.current.find((item) => item.id === id)
+      const current = layer ?? canvasesRef.current.find((item) => item.id === id)
+      if (!current) return
+      if ((Object.keys(patch) as Array<keyof typeof patch>).every((key) => current[key] === patch[key])) return current
+      const next = { ...current, ...patch }
+      commitDoc((doc) => layer
+        ? { ...doc, layers: doc.layers.map((item) => (item.id === id ? { ...item, ...patch } : item)) }
+        : { ...doc, canvases: doc.canvases.map((item) => (item.id === id ? next : item)) })
+      return next
+    },
     [commitDoc],
+  )
+
+  const resizeElement = useCallback(
+    (id: string, dimension: Dimension, size: number) => {
+      if (size <= 0) return
+      const layer = layersRef.current.find((item) => item.id === id)
+      if (layer) {
+        if (size === layer[dimension]) return
+        const other = dimension === 'width' ? 'height' : 'width'
+        const ratio = layer[other] / layer[dimension]
+        const value = Math.max(1, 1 / ratio, size)
+        const otherValue = value * ratio
+        if (!Number.isFinite(value) || !Number.isFinite(otherValue)) return
+        updateElement(id, { [dimension]: value, [other]: otherValue })
+        return
+      }
+
+      updateElement(id, { [dimension]: Math.max(MIN_CANVAS, size) })
+    },
+    [updateElement],
   )
 
   const rename = useCallback(
     (id: string, raw: string) => {
       const name = raw.trim()
       setEditing(null)
-      if (!name) return
-      const current = canvasesRef.current.find((canvas) => canvas.id === id)
-      if (!current || current.name === name) return
-      commitDoc((doc) => ({
-        ...doc,
-        canvases: doc.canvases.map((canvas) => (canvas.id === id ? { ...canvas, name } : canvas)),
-      }))
+      if (name) return updateElement(id, { name })
     },
-    [commitDoc],
+    [updateElement],
   )
 
   const addMedia = useCallback(
     async (canvasId: string | null, files: File[], localX?: number, localY?: number, bridge?: { name?: string }) => {
-      if (canvasId && !canvasesRef.current.some((canvas) => canvas.id === canvasId)) return
+      if (openingRef.current || (canvasId && !canvasesRef.current.some((canvas) => canvas.id === canvasId))) return
+      const session = folderSession.current
       const saved = []
       for (const [index, file] of files.filter(isMediaFile).entries()) {
         const id = crypto.randomUUID()
         const kind: LayerItem['kind'] = isVideoFile(file) ? 'video' : 'image'
         const meta = kind === 'video' ? await probeVideo(file) : await probeImage(file, Boolean(bridge))
+        if (openingRef.current || folderSession.current !== session) break
         pendingMediaIds.current.add(id)
         try {
-          await saveVideoBlob(id, file)
+          if (session) session.media.set(id, file)
+          else await saveVideoBlob(id, file)
           saved.push({ id, file, kind, meta, index })
         } catch {
           pendingMediaIds.current.delete(id)
@@ -382,7 +525,7 @@ export function App() {
         canvas = makeCanvas(rightmost)
       }
       for (const { id } of saved) pendingMediaIds.current.delete(id)
-      if (!canvas || (bridge && gestureBefore.current)) {
+      if (!canvas || openingRef.current || folderSession.current !== session || (bridge && gestureBefore.current)) {
         void pruneMedia()
         return
       }
@@ -399,7 +542,7 @@ export function App() {
           id,
           canvasId: canvas.id,
           kind,
-          name: bridge?.name ?? mediaLabel(file.name, kind === 'video' ? 'Видео' : 'Картинка'),
+          name: bridge?.name ?? mediaLabel(file.name, kind === 'video' ? strings.video : strings.picture),
           ...box,
           blendMode: 'normal',
         }
@@ -409,12 +552,11 @@ export function App() {
         canvases: canvasId ? doc.canvases : [...doc.canvases, canvas],
         layers: [...doc.layers, ...created],
       }))
-      setSelectedId(canvas.id)
-      setSelectedLayerId(created[created.length - 1].id)
+      setSelection([created[created.length - 1].id])
       if (!canvasId) revealNewCanvas(canvas)
       return created
     },
-    [commitDoc, makeCanvas, pruneMedia, revealNewCanvas],
+    [commitDoc, makeCanvas, openingRef, pruneMedia, revealNewCanvas],
   )
 
   async function executeBoardCommand(command: BoardCommand) {
@@ -426,6 +568,7 @@ export function App() {
         selectedLayerId: selectedLayerIdRef.current,
       }
     }
+    if (openingRef.current) throw new Error('Wait for the board folder to open, then retry.')
     if (gestureBefore.current) throw new Error('Finish dragging on the board, then retry.')
 
     switch (command.type) {
@@ -433,22 +576,17 @@ export function App() {
         return createCanvas(command.name)
       case 'rename_element': {
         const { id, name } = command
-        const canvas = canvasesRef.current.find((item) => item.id === id)
-        if (canvas) {
-          rename(id, name)
-          return { ...canvas, name }
-        }
-        const layer = layersRef.current.find((item) => item.id === id)
-        if (!layer) throw new Error('Element not found. Call get_board for current IDs.')
-        const renamed = { ...layer, name }
-        if (layer.name !== name) commitDoc((doc) => ({
-          ...doc,
-          layers: doc.layers.map((item) => (item.id === id ? renamed : item)),
-        }))
+        const renamed = rename(id, name)
+        if (!renamed) throw new Error('Element not found. Call get_board for current IDs.')
         return renamed
       }
+      case 'set_layer_visibility': {
+        const layer = setLayerVisibility(command.layerId, command.visible)
+        if (!layer) throw new Error('Layer not found. Call get_board for current IDs.')
+        return { ...layer, visible: !layer.hidden }
+      }
       case 'add_media': {
-        const canvasId = command.canvasId ?? selectedIdRef.current
+        const canvasId = command.canvasId ?? targetCanvas()
         if (canvasId && !canvasesRef.current.some((item) => item.id === canvasId)) {
           throw new Error('Canvas not found. Call get_board for current IDs.')
         }
@@ -462,18 +600,21 @@ export function App() {
         const original = findLayer()
         if (!original) throw new Error('Layer not found. Call get_board for current IDs.')
 
+        const session = folderSession.current
         const file = bridgeFile(command.media)
         await probeImage(file, true)
+        if (openingRef.current || folderSession.current !== session) throw new Error('The board changed during replacement.')
         const mediaId = crypto.randomUUID()
         pendingMediaIds.current.add(mediaId)
         try {
-          await saveVideoBlob(mediaId, file)
+          if (session) session.media.set(mediaId, file)
+          else await saveVideoBlob(mediaId, file)
         } finally {
           pendingMediaIds.current.delete(mediaId)
         }
 
         const layer = findLayer()
-        if (!layer || gestureBefore.current) {
+        if (!layer || openingRef.current || folderSession.current !== session || gestureBefore.current) {
           void pruneMedia()
           throw new Error('The layer changed during replacement. Call get_board before retrying.')
         }
@@ -506,7 +647,7 @@ export function App() {
   }, [onCamera, viewportSize])
 
   const fit = useCallback(() => {
-    const list = canvasesRef.current
+    const list = [...canvasesRef.current, ...layersRef.current.filter((layer) => layer.canvasId === null && !layer.hidden)]
     if (list.length === 0) return
     const { width, height } = viewportSize()
     onCamera(fitCamera(list, width, height))
@@ -516,28 +657,17 @@ export function App() {
     const api = {
       undo,
       redo,
-      removeSelected: () => {
-        const layerId = selectedLayerIdRef.current
-        if (layerId) {
-          removeLayer(layerId)
-          return
-        }
-        const id = selectedIdRef.current
-        if (id) removeCanvas(id)
-      },
+      removeSelected,
       zoomReset,
       fit,
-      clearSelection: () => {
-        setSelectedId(null)
-        setSelectedLayerId(null)
-      },
+      clearSelection: () => setSelection([]),
     }
 
     const isTyping = (event: Event) => {
       const target = event.target
       return (
         target instanceof HTMLElement &&
-        (target.tagName === 'INPUT' ||
+        ((target instanceof HTMLInputElement && target.type !== 'range') ||
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
           target.isContentEditable ||
@@ -546,6 +676,7 @@ export function App() {
     }
 
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || openingRef.current) return
       if (event.code === 'Space') {
         if (isTyping(event)) return
         event.preventDefault()
@@ -556,7 +687,7 @@ export function App() {
 
       if (event.code === 'BracketLeft' || event.code === 'BracketRight') {
         const id = selectedLayerIdRef.current
-        if (!id || event.defaultPrevented || event.isComposing || gestureBefore.current) return
+        if (!id || selectionRef.current.length > 1 || event.defaultPrevented || event.isComposing || gestureBefore.current) return
         if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
         event.preventDefault()
         if (!event.repeat) reorderLayer(id, event.code === 'BracketLeft' ? 'down' : 'up')
@@ -596,7 +727,7 @@ export function App() {
     const onBlur = () => setSpacePressed(false)
 
     const onPaste = (event: ClipboardEvent) => {
-      if (event.defaultPrevented || isTyping(event) || !event.clipboardData) return
+      if (event.defaultPrevented || openingRef.current || isTyping(event) || !event.clipboardData) return
       const { files, items } = event.clipboardData
       const images = Array.from(files).filter(isImageFile)
       if (images.length === 0) {
@@ -608,7 +739,7 @@ export function App() {
       }
       if (images.length === 0) return
       event.preventDefault()
-      void addMedia(selectedIdRef.current, images)
+      void addMedia(targetCanvas(), images)
     }
 
     const preventFileNavigation = (event: DragEvent) => {
@@ -629,31 +760,45 @@ export function App() {
       window.removeEventListener('dragover', preventFileNavigation)
       window.removeEventListener('drop', preventFileNavigation)
     }
-  }, [addMedia, fit, redo, removeCanvas, removeLayer, reorderLayer, undo, zoomReset])
+  }, [addMedia, fit, openingRef, redo, removeSelected, reorderLayer, targetCanvas, undo, zoomReset])
+
+  const selectLayer = (id: string, additive = false) => {
+    setSelection((current) => additive
+      ? current.includes(id) ? current.filter((item) => item !== id) : [...current, id]
+      : [id])
+  }
+
+  const selectedItem = layers.find((layer) => layer.id === selectedLayerId) ??
+    canvases.find((canvas) => canvas.id === selectedId)
 
   return (
-    <div className="app">
+    <div className={folder.opening ? 'app is-opening-folder' : 'app'} aria-busy={folder.opening}>
       <Sidebar
+        folderControls={<FolderControls
+          supported={folder.supported}
+          name={folder.name}
+          rememberedName={folder.rememberedName}
+          ready={mediaReady}
+          opening={folder.opening}
+          saving={folder.saving}
+          error={folder.error}
+          onChoose={folder.choose}
+          onReconnect={folder.reconnect}
+          onRetry={folder.retry}
+        />}
         canvases={canvases}
         layers={layers}
-        selectedId={selectedId}
+        selection={selection}
         selectedLayerId={selectedLayerId}
         editing={editing}
         onCreate={() => createCanvas()}
         onFocus={focusCanvas}
-        onDelete={removeCanvas}
         onRenameStart={(id) => setEditing({ id, where: 'sidebar' })}
         onRename={rename}
         onRenameCancel={() => setEditing(null)}
-        onSelectLayer={(id) => {
-          const layer = layersRef.current.find((item) => item.id === id)
-          setSelectedLayerId(id)
-          if (layer) setSelectedId(layer.canvasId)
-        }}
-        onDeleteLayer={removeLayer}
-        onBlendLayer={setBlend}
-        onPreviewBlend={previewBlend}
-        onReorderLayer={reorderLayer}
+        onSelectLayer={selectLayer}
+        onLayerVisibility={setLayerVisibility}
+        onReorderLayer={reorderLayerAt}
       />
       <Board
         canvases={canvases}
@@ -664,26 +809,22 @@ export function App() {
         mediaReady={mediaReady}
         camera={camera}
         cameraRef={cameraRef}
+        selection={selection}
         selectedId={selectedId}
         selectedLayerId={selectedLayerId}
         blendPreview={blendPreview}
+        blurPreview={blurPreview}
         editing={editing}
         spacePressed={spacePressed}
-        onSelect={(id) => {
-          setSelectedId(id)
-          setSelectedLayerId(null)
-        }}
-        onSelectLayer={(id) => {
-          const layer = layersRef.current.find((item) => item.id === id)
-          setSelectedLayerId(id)
-          if (layer) setSelectedId(layer.canvasId)
-        }}
+        onSelectionChange={setSelection}
         onCamera={onCamera}
         onLiveUpdate={onLiveUpdate}
         onLiveLayers={onLiveLayers}
         onGestureStart={onGestureStart}
         onGestureEnd={onGestureEnd}
-        onCreate={() => createCanvas()}
+        onGestureCancel={onGestureCancel}
+        onDuplicateElement={duplicateElement}
+        onResizeElement={resizeElement}
         onRenameStart={(id) => setEditing({ id, where: 'canvas' })}
         onRename={rename}
         onRenameCancel={() => setEditing(null)}
@@ -692,6 +833,17 @@ export function App() {
         onFit={fit}
         onDropMedia={addMedia}
         viewportRef={viewportRef}
+      />
+      <PropertiesPanel
+        item={selectedItem}
+        selectionCount={selection.length}
+        onRename={rename}
+        onMove={(id, axis, value) => updateElement(id, { [axis]: value })}
+        onResize={resizeElement}
+        onBlend={setBlend}
+        onPreviewBlend={previewBlend}
+        onBlurChange={(id, blur) => updateElement(id, { blur })}
+        onPreviewBlur={previewBlur}
       />
     </div>
   )

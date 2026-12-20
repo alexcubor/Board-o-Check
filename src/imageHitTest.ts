@@ -5,8 +5,8 @@ export function hitsImagePixel(image: HTMLImageElement, clientX: number, clientY
   if (!naturalWidth || !naturalHeight) return true
 
   const rect = image.getBoundingClientRect()
-  // Match object-fit: contain with the default centered object position.
-  const scale = Math.min(rect.width / naturalWidth, rect.height / naturalHeight)
+  const fit = getComputedStyle(image).objectFit === 'cover' ? Math.max : Math.min
+  const scale = fit(rect.width / naturalWidth, rect.height / naturalHeight)
   if (scale <= 0) return false
   const left = rect.left + (rect.width - naturalWidth * scale) / 2
   const top = rect.top + (rect.height - naturalHeight * scale) / 2
