@@ -18,7 +18,7 @@ type SidebarProps = {
   onRenameStart: (id: string) => void
   onRename: (id: string, value: string) => void
   onRenameCancel: () => void
-  onSelectLayer: (id: string, additive: boolean) => void
+  onSelectionChange: (selection: string[]) => void
   onLayerContextMenu: (event: MouseEvent, id: string) => void
   onLayerVisibility: (id: string, visible: boolean) => void
   onReorderLayer: (id: string, targetId: string, side: DropSide) => void
@@ -36,12 +36,13 @@ export function Sidebar({
   onRenameStart,
   onRename,
   onRenameCancel,
-  onSelectLayer,
+  onSelectionChange,
   onLayerContextMenu,
   onLayerVisibility,
   onReorderLayer,
 }: SidebarProps) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+  const rangeAnchor = useRef<{ id: string; selection: string[] } | null>(null)
   const dragSource = useRef<LayerItem | null>(null)
   const [draggedId, setDraggedId] = useState<string | null>(null)
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null)
@@ -51,12 +52,61 @@ export function Sidebar({
     if (stack) stack.push(layer)
     else stacks.set(layer.canvasId, [layer])
   }
+  const boardLayers = stacks.get(null)
+  const isExpanded = (id: string) => expanded[id] ?? selection.includes(id)
 
   const parentId = layers.find((layer) => layer.id === selectedLayerId)?.canvasId
   useEffect(() => {
     if (!parentId) return
     setExpanded((current) => current[parentId] ? current : { ...current, [parentId]: true })
   }, [parentId])
+
+  function selectRow(event: MouseEvent, id: string, canvas = false) {
+    const additive = event.metaKey || event.ctrlKey
+    let anchor = id
+    let next: string[]
+    if (event.shiftKey) {
+      const visible = [
+        ...(boardLayers ?? []).map((layer) => layer.id),
+        ...canvases.flatMap((item) => [
+          item.id,
+          ...(isExpanded(item.id) ? (stacks.get(item.id) ?? []).map((layer) => layer.id) : []),
+        ]),
+      ]
+      const previous = rangeAnchor.current
+      anchor = previous?.selection === selection && visible.includes(previous.id)
+        ? previous.id
+        : selection.slice().reverse().find((selected) => visible.includes(selected)) ?? id
+      const start = visible.indexOf(anchor)
+      const end = visible.indexOf(id)
+      const range = visible.slice(Math.min(start, end), Math.max(start, end) + 1)
+      const selected = additive ? new Set([...selection, ...range]) : new Set(range)
+      selected.delete(id)
+      next = [...selected, id]
+    } else if (additive) {
+      next = selection.includes(id) ? selection.filter((selected) => selected !== id) : [...selection, id]
+      anchor = next.at(-1) ?? id
+    } else {
+      next = [id]
+      if (canvas) {
+        setExpanded((current) => current[id] ? current : { ...current, [id]: true })
+        onFocus(id)
+      }
+    }
+    if (event.shiftKey || additive) {
+      const affected = canvases.filter(({ id }) => expanded[id] === undefined && selection.includes(id) !== next.includes(id))
+      if (affected.length > 0) {
+        const branches = Object.fromEntries(affected.map(({ id }) => [id, isExpanded(id)]))
+        setExpanded((current) => ({ ...branches, ...current }))
+      }
+    }
+    rangeAnchor.current = { id: anchor, selection: next }
+    onSelectionChange(next)
+  }
+
+  function renameRow(event: MouseEvent, id: string) {
+    if (!event.shiftKey && !event.metaKey && !event.ctrlKey) onRenameStart(id)
+  }
 
   function startDrag(event: DragEvent<HTMLButtonElement>, layer: LayerItem) {
     event.dataTransfer.effectAllowed = 'move'
@@ -135,8 +185,8 @@ export function Sidebar({
               onDragStart={(event) => startDrag(event, layer)}
               onDragEnd={endDrag}
               aria-current={layerSelected ? 'true' : undefined}
-              onClick={(event) => onSelectLayer(layer.id, event.shiftKey)}
-              onDoubleClick={() => onRenameStart(layer.id)}
+              onClick={(event) => selectRow(event, layer.id)}
+              onDoubleClick={(event) => renameRow(event, layer.id)}
             >
               {icon}
               <span className="name">{layer.name}</span>
@@ -155,7 +205,6 @@ export function Sidebar({
     )
   }
 
-  const boardLayers = stacks.get(null)
   return (
     <aside className="sidebar">
       <div className="section-head">
@@ -177,7 +226,7 @@ export function Sidebar({
             const selected = selection.includes(canvas.id)
             const editingHere = editing?.id === canvas.id && editing.where === 'sidebar'
             const stack = stacks.get(canvas.id)
-            const open = expanded[canvas.id] ?? selected
+            const open = isExpanded(canvas.id)
             const branchId = `sidebar-layers-${canvas.id}`
 
             return (
@@ -208,11 +257,8 @@ export function Sidebar({
                       type="button"
                       className="canvas-select"
                       aria-current={selected ? 'true' : undefined}
-                      onClick={() => {
-                        setExpanded((current) => current[canvas.id] ? current : { ...current, [canvas.id]: true })
-                        onFocus(canvas.id)
-                      }}
-                      onDoubleClick={() => onRenameStart(canvas.id)}
+                      onClick={(event) => selectRow(event, canvas.id, true)}
+                      onDoubleClick={(event) => renameRow(event, canvas.id)}
                     >
                       <FrameIcon />
                       <span className="name">

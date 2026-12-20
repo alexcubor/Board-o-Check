@@ -24,6 +24,19 @@ export function isMediaFile(file: File) {
   return isVideoFile(file) || isImageFile(file)
 }
 
+export function hasTransferFiles(transfer: DataTransfer) {
+  return transfer.types.includes('Files') || Array.from(transfer.items).some((item) => item.kind === 'file')
+}
+
+export function transferFiles(transfer: DataTransfer) {
+  const files = Array.from(transfer.files)
+  if (files.length > 0) return files
+  return Array.from(transfer.items).flatMap((item) => {
+    const file = item.kind === 'file' ? item.getAsFile() : null
+    return file ? [file] : []
+  })
+}
+
 export function mediaLabel(fileName: string, fallback: string) {
   const stripped = fileName.replace(/\.[^.]+$/, '').trim()
   return stripped || fileName || fallback

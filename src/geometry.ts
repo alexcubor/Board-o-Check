@@ -9,6 +9,24 @@ export const DEFAULT_CANVAS_HEIGHT = 600
 
 export type Bounds = Pick<CanvasItem, 'x' | 'y' | 'width' | 'height'>
 
+export function freeBoardPosition(box: Bounds, occupied: Bounds[], gap: number) {
+  const nextEdge = (axis: 'x' | 'y', cross: 'x' | 'y', size: 'width' | 'height', crossSize: 'width' | 'height') => {
+    let start = box[axis]
+    const obstacles = occupied
+      .filter((item) => item[cross] < box[cross] + box[crossSize] + gap &&
+        item[cross] + item[crossSize] + gap > box[cross])
+      .sort((a, b) => a[axis] - b[axis])
+    for (const item of obstacles) {
+      if (start + box[size] + gap <= item[axis]) break
+      start = Math.max(start, Math.ceil(item[axis] + item[size] + gap))
+    }
+    return start
+  }
+  const x = nextEdge('x', 'y', 'width', 'height')
+  const y = nextEdge('y', 'x', 'height', 'width')
+  return x - box.x <= y - box.y ? { x, y: box.y } : { x: box.x, y }
+}
+
 export function layerScreenBox({ x, y, width, height }: Bounds, zoom: number) {
   const left = Math.round(x * zoom)
   const top = Math.round(y * zoom)
@@ -69,6 +87,51 @@ export function placeVideo(
     x: Math.round(localX - width / 2),
     y: Math.round(localY - height / 2),
   }
+}
+
+export function placeImages(
+  sizes: Pick<Bounds, 'width' | 'height'>[], x: number, y: number, canvas?: CanvasItem,
+): Bounds[] {
+  const gap = 24
+  const boxes = sizes.map(({ width, height }) => canvas
+    ? placeVideo(width, height, canvas.width, canvas.height, 0, 0)
+    : { width: Math.max(1, width), height: Math.max(1, height) })
+  const rowLimit = canvas?.width ?? DEFAULT_CANVAS_WIDTH
+  let left = 0
+  let top = 0
+  let rowHeight = 0
+  let groupWidth = 0
+  const layout = boxes.map(({ width, height }) => {
+    if (left > 0 && left + width > rowLimit) {
+      top += rowHeight + gap
+      left = 0
+      rowHeight = 0
+    }
+    const box = { x: left, y: top, width, height }
+    groupWidth = Math.max(groupWidth, left + width)
+    left += width + gap
+    rowHeight = Math.max(rowHeight, height)
+    return box
+  })
+
+  const groupHeight = top + rowHeight
+  const scale = canvas ? Math.min(1, canvas.width / groupWidth, canvas.height / groupHeight) : 1
+  const width = Math.ceil(groupWidth * scale)
+  const height = Math.ceil(groupHeight * scale)
+  const centerX = Math.round(x - width / 2)
+  const centerY = Math.round(y - height / 2)
+  const originX = canvas ? clamp(centerX, 0, Math.max(0, Math.floor(canvas.width - width))) : centerX
+  const originY = canvas ? clamp(centerY, 0, Math.max(0, Math.floor(canvas.height - height))) : centerY
+  return layout.map((box) => {
+    const left = Math.round(box.x * scale)
+    const top = Math.round(box.y * scale)
+    return {
+      x: originX + left,
+      y: originY + top,
+      width: Math.max(1, Math.round((box.x + box.width) * scale) - left),
+      height: Math.max(1, Math.round((box.y + box.height) * scale) - top),
+    }
+  })
 }
 
 /** World point under a viewport-local pixel. */

@@ -4,7 +4,7 @@ import { gridSpacing, layerScreenBox, resizeBounds, resizeProportionally, scaleB
 import { groupSnapTargets, scaleSelectionGroup, selectionGroup, type SelectionGroup } from '../groupTransform'
 import { hitsImagePixel, imagePixelGeometry } from '../imageHitTest'
 import { ERASER_SOFT_EDGE, type ErasePoint, type EraseStroke } from '../eraser'
-import { isMediaFile } from '../media'
+import { hasTransferFiles, isMediaFile, transferFiles } from '../media'
 import type { PixelSelection } from '../pixelSelection'
 import { snapMove, snapResize, type SnapGuide } from '../snapping'
 import type { BlendMode, Camera, CanvasItem, Dimension, Editing, Handle, LayerItem } from '../types'
@@ -178,7 +178,7 @@ type BoardProps = {
   onZoomBy: (factor: number) => void
   onZoomReset: () => void
   onFit: () => void
-  onDropMedia: (canvasId: string, files: File[], localX: number, localY: number) => void
+  onDropMedia: (canvasId: string | null, files: File[], x: number, y: number) => void
   viewportRef: RefObject<HTMLDivElement | null>
 }
 
@@ -853,14 +853,14 @@ export function Board({
   }
 
   function onDragEnter(event: ReactDragEvent<HTMLDivElement>) {
-    if (!event.dataTransfer.types.includes('Files')) return
+    if (!hasTransferFiles(event.dataTransfer)) return
     event.preventDefault()
     dragDepth.current += 1
     setDropTargetId(locateDrop(event.clientX, event.clientY)?.canvas?.id ?? null)
   }
 
   function onDragOver(event: ReactDragEvent<HTMLDivElement>) {
-    if (!event.dataTransfer.types.includes('Files')) return
+    if (!hasTransferFiles(event.dataTransfer)) return
     event.preventDefault()
     event.dataTransfer.dropEffect = 'copy'
     const nextId = locateDrop(event.clientX, event.clientY)?.canvas?.id ?? null
@@ -879,23 +879,20 @@ export function Board({
     event.preventDefault()
     dragDepth.current = 0
     setDropTargetId(null)
-    const files = Array.from(event.dataTransfer.files)
+    const files = transferFiles(event.dataTransfer)
     if (files.length === 0) return
     const hit = locateDrop(event.clientX, event.clientY)
     const mediaFiles = files.filter(isMediaFile)
-    if (!hit?.canvas) {
-      showNote(strings.dropMedia)
-      return
-    }
+    if (!hit) return
     if (mediaFiles.length === 0) {
       showNote(strings.mediaRequired)
       return
     }
     callbacks.current.onDropMedia(
-      hit.canvas.id,
+      hit.canvas?.id ?? null,
       mediaFiles,
-      hit.world.x - hit.canvas.x,
-      hit.world.y - hit.canvas.y,
+      hit.world.x - (hit.canvas?.x ?? 0),
+      hit.world.y - (hit.canvas?.y ?? 0),
     )
   }
 
