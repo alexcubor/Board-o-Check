@@ -1,5 +1,7 @@
 import { strings } from '../i18n'
-import { useRef, useState, type MouseEvent } from 'react'
+import { useId, useRef, useState, type MouseEvent } from 'react'
+import type { EraseStroke } from '../eraser'
+import { ImageEraseMask } from './ImageEraseMask'
 import type { layerScreenBox } from '../geometry'
 import type { BlendMode, LayerItem } from '../types'
 
@@ -12,11 +14,16 @@ type LayerNodeProps = {
   selected: boolean
   flush: boolean
   blur: number
+  eraseDraft?: EraseStroke
 }
 
-export function LayerNode({ layer, blendMode, src, ready, box, selected, flush, blur }: LayerNodeProps) {
+export function LayerNode({ layer, blendMode, src, ready, box, selected, flush, blur, eraseDraft }: LayerNodeProps) {
   const mediaRef = useRef<HTMLVideoElement>(null)
   const [playing, setPlaying] = useState(false)
+  const maskId = useId()
+  const [imageSize, setImageSize] = useState<{ src: string; width: number; height: number }>()
+  const hasMask = layer.kind === 'image' && imageSize && imageSize.src === src &&
+    (layer.eraseStrokes?.length || eraseDraft)
   const mediaStyle = { mixBlendMode: blendMode, filter: blur ? `blur(${blur}px)` : undefined }
   function togglePlay(event: MouseEvent<HTMLButtonElement>) {
     event.stopPropagation()
@@ -49,10 +56,24 @@ export function LayerNode({ layer, blendMode, src, ready, box, selected, flush, 
             onEnded={() => setPlaying(false)}
           />
         ) : (
-          <img className="layer-media" src={src} alt={layer.name} draggable={false} style={mediaStyle} />
+          <img
+            className="layer-media"
+            src={src}
+            alt={layer.name}
+            draggable={false}
+            style={hasMask ? { ...mediaStyle, maskImage: `url("#${maskId}")` } : mediaStyle}
+            onLoad={(event) => {
+              const { naturalWidth, naturalHeight } = event.currentTarget
+              setImageSize({ src, width: naturalWidth, height: naturalHeight })
+            }}
+          />
         )
       ) : (
         <div className="layer-fallback">{ready ? strings.missingFile : strings.loading}</div>
+      )}
+      {hasMask && (
+        <ImageEraseMask id={maskId} width={imageSize.width} height={imageSize.height}
+          displayWidth={box.width} displayHeight={box.height} flush={flush} strokes={layer.eraseStrokes} draft={eraseDraft} />
       )}
       {src && layer.kind === 'video' && (
         <button

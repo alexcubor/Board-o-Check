@@ -1,3 +1,5 @@
+import type { EraseStroke } from './eraser'
+
 export type CanvasItem = {
   id: string
   name: string
@@ -36,6 +38,7 @@ export type LayerItem = {
   width: number
   height: number
   blendMode: BlendMode
+  eraseStrokes?: EraseStroke[]
   hidden?: boolean
   blur?: number
 }

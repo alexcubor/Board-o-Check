@@ -1,3 +1,4 @@
+import { readEraseStrokes } from './eraser'
 import { isBlendMode, type BlendMode, type CanvasItem, type LayerItem } from './types'
 
 const STORAGE_KEY = 'board:canvases'
@@ -76,7 +77,10 @@ export function readLayer(value: unknown): LayerItem | null {
   const blendMode: BlendMode = isBlendMode(item.blendMode) ? item.blendMode : 'normal'
   const mediaId = typeof item.mediaId === 'string' ? item.mediaId : undefined
   const hidden = item.hidden === true ? true : undefined
-  return { id, mediaId, canvasId, kind, name, x, y, width, height, blendMode, hidden, blur: readBlur(item.blur) }
+  return {
+    id, mediaId, canvasId, kind, name, x, y, width, height, blendMode, hidden, blur: readBlur(item.blur),
+    eraseStrokes: kind === 'image' ? readEraseStrokes(item.eraseStrokes) : undefined,
+  }
 }
 
 export function loadLayers(): LayerItem[] {

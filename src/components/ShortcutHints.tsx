@@ -10,16 +10,22 @@ type ShortcutHintsProps = {
   selection: 'layer' | 'canvas' | 'board'
   gesture: ShortcutGesture | null
   parentLocked: boolean
+  erasing: boolean
 }
 
-export function ShortcutHints({ selection, gesture, parentLocked }: ShortcutHintsProps) {
+export function ShortcutHints({ selection, gesture, parentLocked, erasing }: ShortcutHintsProps) {
   const mac = /Mac|iPhone|iPad/.test(navigator.platform)
   const command = mac ? '⌘' : 'Ctrl'
   const option = mac ? '⌥' : 'Alt'
   const duplicate = { key: option, label: strings.duplicateDrag }
   let hints: Hint[]
 
-  if (gesture?.type === 'layer') {
+  if (erasing) {
+    hints = [
+      { key: '[ / ]', label: strings.eraserSizeShortcut },
+      { key: 'Shift + [ / ]', label: strings.eraserSoftnessShortcut },
+    ]
+  } else if (gesture?.type === 'layer') {
     hints = [
       {
         key: command,

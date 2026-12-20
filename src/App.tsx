@@ -5,6 +5,7 @@ import { FolderControls } from './components/FolderControls'
 import { PropertiesPanel } from './components/PropertiesPanel'
 import { Sidebar } from './components/Sidebar'
 import { bridgeFile, useBoardBridge, type BoardCommand } from './boardBridge'
+import { MAX_ERASER_SIZE, MIN_ERASER_SIZE, type BoardTool, type EraseStroke } from './eraser'
 import {
   clamp,
   DEFAULT_CANVAS_HEIGHT,
@@ -64,6 +65,9 @@ export function App() {
   const [camera, setCamera] = useState<Camera>(INITIAL_CAMERA)
   const [editing, setEditing] = useState<Editing>(null)
   const [spacePressed, setSpacePressed] = useState(false)
+  const [tool, setTool] = useState<BoardTool>('select')
+  const [eraserSize, setEraserSize] = useState(40)
+  const [eraserSoftness, setEraserSoftness] = useState(25)
 
   const canvasesRef = useRef(canvases)
   const layersRef = useRef(layers)
@@ -220,6 +224,14 @@ export function App() {
     },
     [applyDoc, saveFolder, pruneMedia],
   )
+
+  const erasePixels = useCallback((id: string, mediaId: string, stroke: EraseStroke) => {
+    const layer = layersRef.current.find((item) => item.id === id)
+    if (openingRef.current || gestureBefore.current || !layer || layer.hidden || layer.kind !== 'image' ||
+      (layer.mediaId ?? layer.id) !== mediaId) return
+    const next = { ...layer, eraseStrokes: [...(layer.eraseStrokes ?? []), stroke] }
+    commitDoc((doc) => ({ ...doc, layers: doc.layers.map((item) => item.id === id ? next : item) }))
+  }, [commitDoc, openingRef])
 
   const onCamera = useCallback((next: Camera) => {
     cameraRef.current = next
@@ -619,7 +631,7 @@ export function App() {
           throw new Error('The layer changed during replacement. Call get_board before retrying.')
         }
 
-        const replacement: LayerItem = { ...layer, kind: 'image', mediaId }
+        const replacement: LayerItem = { ...layer, kind: 'image', eraseStrokes: undefined, mediaId }
         const url = URL.createObjectURL(file)
         setMediaUrls((current) => ({ ...current, [mediaId]: url }))
         commitDoc((doc) => ({
@@ -685,12 +697,29 @@ export function App() {
       }
       if (isTyping(event)) return
 
-      if (event.code === 'BracketLeft' || event.code === 'BracketRight') {
-        const id = selectedLayerIdRef.current
-        if (!id || selectionRef.current.length > 1 || event.defaultPrevented || event.isComposing || gestureBefore.current) return
-        if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+      if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.isComposing &&
+        (event.code === 'KeyE' || event.code === 'KeyV')) {
         event.preventDefault()
-        if (!event.repeat) reorderLayer(id, event.code === 'BracketLeft' ? 'down' : 'up')
+        if (!gestureBefore.current) setTool(event.code === 'KeyE' ? 'eraser' : 'select')
+        return
+      }
+
+      if (event.code === 'BracketLeft' || event.code === 'BracketRight') {
+        if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing || gestureBefore.current) return
+        const direction = event.code === 'BracketLeft' ? -1 : 1
+        if (tool === 'eraser') {
+          event.preventDefault()
+          if (event.shiftKey) setEraserSoftness((value) => clamp(value - direction * 10, 0, 100))
+          else setEraserSize((value) => {
+            const step = Math.max(1, Math.round(value * 0.15))
+            return clamp(value + direction * step, MIN_ERASER_SIZE, MAX_ERASER_SIZE)
+          })
+          return
+        }
+        const id = selectedLayerIdRef.current
+        if (!id || selectionRef.current.length > 1 || event.shiftKey) return
+        event.preventDefault()
+        if (!event.repeat) reorderLayer(id, direction < 0 ? 'down' : 'up')
         return
       }
 
@@ -760,7 +789,7 @@ export function App() {
       window.removeEventListener('dragover', preventFileNavigation)
       window.removeEventListener('drop', preventFileNavigation)
     }
-  }, [addMedia, fit, openingRef, redo, removeSelected, reorderLayer, targetCanvas, undo, zoomReset])
+  }, [addMedia, fit, openingRef, redo, removeSelected, reorderLayer, targetCanvas, tool, undo, zoomReset])
 
   const selectLayer = (id: string, additive = false) => {
     setSelection((current) => additive
@@ -816,6 +845,9 @@ export function App() {
         blurPreview={blurPreview}
         editing={editing}
         spacePressed={spacePressed}
+        tools={{ tool, size: eraserSize, softness: eraserSoftness, onTool: setTool,
+          onSize: setEraserSize, onSoftness: setEraserSoftness }}
+        onEraseStroke={erasePixels}
         onSelectionChange={setSelection}
         onCamera={onCamera}
         onLiveUpdate={onLiveUpdate}

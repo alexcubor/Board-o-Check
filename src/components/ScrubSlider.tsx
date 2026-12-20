@@ -7,13 +7,15 @@ type Props = {
   label: string
   value: number
   maximum: number
-  onPreview: (value: number | null) => void
+  minimum?: number
+  unit?: 'px' | '%'
+  onPreview?: (value: number | null) => void
   onCommit: (value: number) => void
 }
 
 type Drag = { pointerId: number; lastX: number; value: number }
 
-export function ScrubSlider({ label, value, maximum, onPreview, onCommit }: Props) {
+export function ScrubSlider({ label, value, maximum, minimum = 0, unit = 'px', onPreview, onCommit }: Props) {
   const [draft, setDraft] = useState<number | null>(null)
   const [editing, setEditing] = useState(false)
   const drag = useRef<Drag | null>(null)
@@ -21,13 +23,14 @@ export function ScrubSlider({ label, value, maximum, onPreview, onCommit }: Prop
   const preview = useRef(onPreview)
   preview.current = onPreview
   const displayed = draft ?? value
+  const formatted = formatPixels(displayed) + (unit === '%' ? '%' : ' px')
 
   useEffect(() => {
     if (editing) editor.current?.querySelector('input')?.focus()
   }, [editing])
 
   useEffect(() => () => {
-    if (drag.current) preview.current(null)
+    if (drag.current) preview.current?.(null)
   }, [])
 
   function start(event: PointerEvent<HTMLInputElement>) {
@@ -41,12 +44,12 @@ export function ScrubSlider({ label, value, maximum, onPreview, onCommit }: Prop
   function update(event: PointerEvent<HTMLInputElement>) {
     const current = drag.current
     if (!current || event.pointerId !== current.pointerId) return
-    const next = clamp(current.value + event.clientX - current.lastX, 0, maximum)
+    const next = clamp(current.value + event.clientX - current.lastX, minimum, maximum)
     current.lastX = event.clientX
     if (current.value === next) return
     current.value = next
     setDraft(next)
-    onPreview(next)
+    onPreview?.(next)
   }
 
   function finish(cancelled: boolean) {
@@ -54,7 +57,7 @@ export function ScrubSlider({ label, value, maximum, onPreview, onCommit }: Prop
     if (!current) return
     drag.current = null
     setDraft(null)
-    onPreview(null)
+    onPreview?.(null)
     if (!cancelled && current.value !== value) onCommit(current.value)
   }
 
@@ -65,7 +68,7 @@ export function ScrubSlider({ label, value, maximum, onPreview, onCommit }: Prop
           label={label}
           value={value}
           className="property-input"
-          min={0}
+          min={minimum}
           onCommit={(next) => onCommit(Math.min(next, maximum))}
         />
       </div>
@@ -74,16 +77,16 @@ export function ScrubSlider({ label, value, maximum, onPreview, onCommit }: Prop
 
   return (
     <div className={draft === null ? 'scrub-slider' : 'scrub-slider is-dragging'}>
-      <div className="scrub-progress" style={{ width: (displayed / maximum) * 100 + '%' }} aria-hidden="true" />
-      <span className="scrub-value" aria-hidden="true">{formatPixels(displayed)} px</span>
+      <div className="scrub-progress" style={{ width: ((displayed - minimum) / (maximum - minimum)) * 100 + '%' }} aria-hidden="true" />
+      <span className="scrub-value" aria-hidden="true">{formatted}</span>
       <input
         type="range"
-        min={0}
+        min={minimum}
         max={maximum}
         step={0.1}
         value={displayed}
-        aria-label={`${label}, ${strings.pixels}`}
-        aria-valuetext={formatPixels(displayed) + ' px'}
+        aria-label={unit === '%' ? label : `${label}, ${strings.pixels}`}
+        aria-valuetext={formatted}
         onChange={(event) => {
           if (!drag.current) onCommit(event.currentTarget.valueAsNumber)
         }}

@@ -427,6 +427,103 @@ button.canvas-disclosure:hover {
   outline-offset: 1px;
 }
 
+.board-tools {
+  position: absolute;
+  z-index: 5;
+  bottom: 6px;
+  left: 50%;
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  transform: translateX(-50%);
+}
+
+.tool-bar,
+.eraser-options {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--widget-hi);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.tool-bar button {
+  display: grid;
+  width: 25px;
+  height: 23px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.tool-bar button:hover {
+  background: var(--widget-hi);
+  color: var(--text);
+}
+
+.tool-bar button[aria-pressed='true'] {
+  background: var(--accent);
+  color: var(--text);
+}
+
+.tool-bar svg {
+  width: var(--icon);
+  height: var(--icon);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.35;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.eraser-options {
+  gap: 8px;
+  padding: 4px 5px;
+}
+
+.eraser-option {
+  display: grid;
+  grid-template-columns: auto 56px;
+  align-items: center;
+  gap: 4px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.viewport.is-eraser {
+  cursor: none;
+}
+
+.eraser-cursor {
+  position: absolute;
+  z-index: 4;
+  min-width: 2px;
+  min-height: 2px;
+  border: 1px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #222;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+
+.eraser-cursor span {
+  position: absolute;
+  border: 1px solid #fffa;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #2228;
+}
+
+.image-erase-mask {
+  position: absolute;
+  pointer-events: none;
+}
+
 .zoom-hud {
   position: absolute;
   z-index: 5;
@@ -549,7 +646,7 @@ button.canvas-disclosure:hover {
   position: absolute;
   z-index: 4;
   left: 6px;
-  right: 144px;
+  right: calc(50% + 37px);
   bottom: 10px;
   display: flex;
   gap: 5px;
