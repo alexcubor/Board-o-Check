@@ -105,7 +105,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     app.dock.setIcon(join(process.resourcesPath, 'dock-icon.png'))
     const russian = app.getLocale().startsWith('ru')
-    app.name = russian ? 'Бардачок' : 'Board’o’Check'
+    app.name = 'Board’o’Check'
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       { role: 'appMenu' },
       {

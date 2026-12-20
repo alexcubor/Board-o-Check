@@ -35,14 +35,12 @@ plist "Set :CFBundleShortVersionString $version"
 plist "Set :CFBundleVersion $version"
 
 resources="$bundle/Contents/Resources"
-mkdir -p "$resources/app" "$resources/en.lproj" "$resources/ru.lproj"
+mkdir -p "$resources/app"
 cp macos/main.cjs "$resources/app/"
 cp macos/AppIcon.icns "$resources/electron.icns"
 sips -s format png -z 512 512 macos/AppIcon.icns --out "$resources/dock-icon.png" >/dev/null
 printf '{"name":"board-o-check","productName":"Board’o’Check","main":"main.cjs","version":"%s"}\n' "$version" > "$resources/app/package.json"
 printf '%s\n' "$root" > "$resources/project-root"
-printf '"CFBundleName" = "Board’o’Check";\n"CFBundleDisplayName" = "Board’o’Check";\n' > "$resources/en.lproj/InfoPlist.strings"
-printf '"CFBundleName" = "Бардачок";\n"CFBundleDisplayName" = "Бардачок";\n' > "$resources/ru.lproj/InfoPlist.strings"
 
 codesign --force --deep --sign - "$bundle"
 codesign --verify --deep --strict "$bundle"

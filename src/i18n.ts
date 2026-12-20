@@ -1,6 +1,5 @@
 const catalogs = {
   en: {
-    boardTitle: "Board’o’Check",
     dropMedia: "Drop a video or image onto a canvas",
     mediaRequired: "Choose a video or image",
     newCanvas: "New canvas",
@@ -82,7 +81,6 @@ const catalogs = {
     },
   },
   ru: {
-    boardTitle: "Бардачок",
     dropMedia: "Перетащите видео или картинку на холст",
     mediaRequired: "Нужны видео или картинка",
     newCanvas: "Новый холст",
