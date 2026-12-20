@@ -79,6 +79,7 @@ export function readLayer(value: unknown): LayerItem | null {
   const hidden = item.hidden === true ? true : undefined
   return {
     id, mediaId, canvasId, kind, name, x, y, width, height, blendMode, hidden, blur: readBlur(item.blur),
+    pixelMaskId: typeof item.pixelMaskId === 'string' && item.pixelMaskId ? item.pixelMaskId : undefined,
     eraseStrokes: kind === 'image' ? readEraseStrokes(item.eraseStrokes) : undefined,
   }
 }

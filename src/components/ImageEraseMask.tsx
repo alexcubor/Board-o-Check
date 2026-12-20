@@ -1,30 +1,15 @@
 import { memo } from 'react'
-import { ERASER_SOFT_EDGE, type EraseStroke } from '../eraser'
-
-const BANDS = 12
+import { eraserBands, type EraseStroke } from '../eraser'
 
 const StrokeShape = memo(function StrokeShape({ stroke }: { stroke: EraseStroke }) {
-  const { diameter, softness, points } = stroke
+  const { points } = stroke
   const [x, y] = points[0]
   const line = 'M' + points.map((point) => point.join(',')).join(' L')
-  if (!softness) {
-    return points.length === 1
-      ? <circle cx={x} cy={y} r={diameter / 2} fill="black" />
-      : <path d={line} fill="none" stroke="black" strokeWidth={diameter} strokeLinecap="round" strokeLinejoin="round" />
-  }
-
-  let previousOpacity = 0
-  return Array.from({ length: BANDS }, (_, index) => {
-    const progress = (index + 1) / BANDS
-    const width = diameter * (1 - ERASER_SOFT_EDGE * softness / 100 * index / (BANDS - 1))
-    const totalOpacity = progress * progress * (3 - 2 * progress)
-    const opacity = (totalOpacity - previousOpacity) / (1 - previousOpacity)
-    previousOpacity = totalOpacity
-    return points.length === 1
-      ? <circle key={index} cx={x} cy={y} r={width / 2} fill="black" opacity={opacity} />
-      : <path key={index} d={line} fill="none" stroke="black" strokeWidth={width}
-          strokeLinecap="round" strokeLinejoin="round" opacity={opacity} />
-  })
+  return eraserBands(stroke).map(({ width, opacity }, index) => points.length === 1
+    ? <circle key={index} cx={x} cy={y} r={width / 2} fill="black" opacity={opacity} />
+    : <path key={index} d={line} fill="none" stroke="black" strokeWidth={width}
+        strokeLinecap="round" strokeLinejoin="round" opacity={opacity} />,
+  )
 })
 
 type Props = {

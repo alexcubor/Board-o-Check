@@ -3,15 +3,17 @@ import { useEffect, useRef } from 'react'
 
 type NameFieldProps = {
   initial: string
+  label?: string
   onCommit: (value: string) => void
   onCancel: () => void
 }
 
-export function NameField({ initial, onCommit, onCancel }: NameFieldProps) {
+export function NameField({ initial, label = strings.canvasName, onCommit, onCancel }: NameFieldProps) {
   const done = useRef(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
+    inputRef.current?.focus()
     inputRef.current?.select()
   }, [])
 
@@ -29,7 +31,7 @@ export function NameField({ initial, onCommit, onCancel }: NameFieldProps) {
       defaultValue={initial}
       maxLength={80}
       spellCheck={false}
-      aria-label={strings.canvasName}
+      aria-label={label}
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}

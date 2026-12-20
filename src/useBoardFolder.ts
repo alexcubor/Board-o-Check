@@ -1,7 +1,8 @@
 import { strings } from './i18n'
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
-import { FolderProject, folderPermission, folderPicker, rememberedFolder, type BoardDirectory } from './folderProject'
-import { loadVideoBlobs } from './media'
+import { folderPermission, folderPicker, prefersNativeFolder, type BoardDirectory } from './folderAccess'
+import { FolderProject, rememberedFolder } from './folderProject'
+import { layerAssetIds, loadVideoBlobs } from './media'
 import type { BoardDocument } from './types'
 
 export type FolderSession = { project: FolderProject; media: Map<string, Blob> }
@@ -63,7 +64,7 @@ export function useBoardFolder({ session, ready, readDocument, onOpen }: Options
       const current = session.current
       const media = existing?.media ?? (current
         ? new Map(current.media)
-        : new Map(Object.entries(await loadVideoBlobs([...new Set(doc.layers.map((layer) => layer.mediaId ?? layer.id))]))))
+        : new Map(Object.entries(await loadVideoBlobs([...new Set(doc.layers.flatMap(layerAssetIds))]))))
 
       if (!existing) await project.save(doc, media)
       session.current = { project, media }
@@ -73,7 +74,7 @@ export function useBoardFolder({ session, ready, readDocument, onOpen }: Options
       setName(folder.name)
       setRemembered(folder)
       setError(null)
-      void rememberedFolder(folder).catch(() => undefined)
+      await rememberedFolder(folder)
     } catch (failure) {
       if (!(failure instanceof DOMException && failure.name === 'AbortError')) {
         setError(failure instanceof Error ? failure.message : String(failure))
@@ -93,7 +94,9 @@ export function useBoardFolder({ session, ready, readDocument, onOpen }: Options
       setRemembered(folder)
       if (await folder.queryPermission(folderPermission) !== 'granted' || cancelled || session.current || openingRef.current) return
       await open(async () => folder)
-    })().catch(() => undefined)
+    })().catch((failure: unknown) => {
+      if (!cancelled) setError(failure instanceof Error ? failure.message : String(failure))
+    })
     return () => { cancelled = true }
   }, [open, ready, session, supported])
 
@@ -122,6 +125,11 @@ export function useBoardFolder({ session, ready, readDocument, onOpen }: Options
     },
     reconnect: () => {
       if (!remembered) return
+      if (prefersNativeFolder(remembered)) {
+        const pick = folderPicker()
+        if (pick) void open(() => pick(folderPermission))
+        return
+      }
       void open(async () => {
         if (await remembered.requestPermission(folderPermission) !== 'granted') {
           throw new Error(strings.writeDenied)

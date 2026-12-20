@@ -1,4 +1,6 @@
+import { desktopRememberedFolder, type BoardDirectory, type FolderDirectory } from './folderAccess'
 import { strings } from './i18n'
+import { layerAssetIds } from './media'
 import { readCanvas, readLayer } from './storage'
 import type { BoardDocument, LayerItem } from './types'
 
@@ -9,19 +11,6 @@ const format = 'board-o-check'
 const legacyFormat = 'boardochek'
 const foldersDb = 'board-o-check-folders'
 const legacyFoldersDb = 'boardochek-folders'
-export const folderPermission = { mode: 'readwrite' } as const
-
-export interface BoardDirectory extends FileSystemDirectoryHandle {
-  queryPermission(options: typeof folderPermission): Promise<PermissionState>
-  requestPermission(options: typeof folderPermission): Promise<PermissionState>
-}
-
-export function folderPicker() {
-  return (window as Window & {
-    showDirectoryPicker?: (options: typeof folderPermission) => Promise<BoardDirectory>
-  }).showDirectoryPicker?.bind(window)
-}
-
 type MediaEntry = {
   id: string
   canvasId: string | null
@@ -35,10 +24,6 @@ type Scene = BoardDocument & {
   revision: string
   folders: Record<string, string>
   files: MediaEntry[]
-}
-
-function mediaId(layer: LayerItem) {
-  return layer.mediaId ?? layer.id
 }
 
 function assetKey(canvasId: string | null, id: string) {
@@ -58,7 +43,7 @@ function isMissing(error: unknown) {
   return error instanceof DOMException && error.name === 'NotFoundError'
 }
 
-async function sceneText(folder: FileSystemDirectoryHandle) {
+async function sceneText(folder: FolderDirectory) {
   try {
     return await (await (await folder.getFileHandle(SCENE)).getFile()).text()
   } catch (error) {
@@ -92,7 +77,7 @@ function readScene(text: string): Scene {
   return { ...value, format, folders, canvases: canvases as BoardDocument['canvases'], layers: layers as LayerItem[] } as Scene
 }
 
-async function assetFolder(folder: FileSystemDirectoryHandle, scene: Scene, canvasId: string | null, create = false) {
+async function assetFolder(folder: FolderDirectory, scene: Scene, canvasId: string | null, create = false) {
   if (canvasId === null) return folder.getDirectoryHandle(BOARD, { create })
   const canvases = await folder.getDirectoryHandle(CANVASES, { create })
   return canvases.getDirectoryHandle(scene.folders[canvasId], { create })
@@ -103,10 +88,17 @@ function filename(blob: Blob, label: string) {
   return (cleanName(label) || 'Медиа') + ' — ' + crypto.randomUUID() + '.' + (extension ?? 'bin')
 }
 
-async function writeFile(handle: FileSystemFileHandle, content: Blob | string, verify?: () => Promise<void>) {
+async function writeFile(
+  handle: Awaited<ReturnType<FolderDirectory['getFileHandle']>>,
+  content: Blob | string,
+  expected?: string,
+) {
+  if ('writeContents' in handle) return handle.writeContents(content, expected)
   const writer = await handle.createWritable({ mode: 'exclusive' } as FileSystemCreateWritableOptions)
   try {
-    await verify?.()
+    if (expected !== undefined && await (await handle.getFile()).text() !== expected) {
+      throw new Error(strings.folderChanged)
+    }
     await writer.write(content)
     await writer.close()
   } catch (error) {
@@ -139,18 +131,20 @@ export class FolderProject {
     const entries = new Map(files.map((entry) => [assetKey(entry.canvasId, entry.id), entry]))
     const media = new Map<string, Blob>()
     for (const layer of layers) {
-      const id = mediaId(layer)
-      const entry = entries.get(assetKey(layer.canvasId, id))
-      if (!entry) throw new Error(strings.missingEntry(layer.name))
-      try {
-        const directory = await assetFolder(this.folder, this.scene, entry.canvasId)
-        const file = await (await directory.getFileHandle(entry.name)).getFile()
-        if (!media.has(id)) media.set(id, new File([await file.arrayBuffer()], entry.name, { type: entry.type || file.type }))
-      } catch (error) {
-        if (isMissing(error)) throw new Error(strings.missingLayerFile(layer.name))
-        throw error
+      for (const id of layerAssetIds(layer)) {
+        const entry = entries.get(assetKey(layer.canvasId, id))
+        if (!entry) throw new Error(strings.missingEntry(layer.name))
+        try {
+          const directory = await assetFolder(this.folder, this.scene, entry.canvasId)
+          const file = await (await directory.getFileHandle(entry.name)).getFile()
+          if (!media.has(id)) media.set(id, new File([await file.arrayBuffer()], entry.name, { type: entry.type || file.type }))
+        } catch (error) {
+          if (isMissing(error)) throw new Error(strings.missingLayerFile(layer.name))
+          throw error
+        }
       }
     }
+
     return { doc: { canvases, layers }, media }
   }
 
@@ -172,31 +166,27 @@ export class FolderProject {
     const previousFiles = new Map(previous?.files.map((entry) => [assetKey(entry.canvasId, entry.id), entry]))
     const written = new Set<string>()
     for (const layer of doc.layers) {
-      const id = mediaId(layer)
-      const key = assetKey(layer.canvasId, id)
-      if (written.has(key)) continue
-      written.add(key)
-      const old = previousFiles.get(key)
-      if (old && (layer.canvasId === null || previous?.folders[layer.canvasId] === next.folders[layer.canvasId])) {
-        next.files.push(old)
-        continue
+      for (const id of layerAssetIds(layer)) {
+        const key = assetKey(layer.canvasId, id)
+        if (written.has(key)) continue
+        written.add(key)
+        const old = previousFiles.get(key)
+        if (old && (layer.canvasId === null || previous?.folders[layer.canvasId] === next.folders[layer.canvasId])) {
+          next.files.push(old)
+          continue
+        }
+        const blob = media.get(id)
+        if (!blob) throw new Error(strings.layerSaveError(layer.name))
+        const directory = await assetFolder(this.folder, next, layer.canvasId, true)
+        const name = filename(blob, layer.name)
+        await writeFile(await directory.getFileHandle(name, { create: true }), blob)
+        next.files.push({ id, canvasId: layer.canvasId, name, type: blob.type })
       }
-      const blob = media.get(id)
-      if (!blob) throw new Error(strings.layerSaveError(layer.name))
-      const directory = await assetFolder(this.folder, next, layer.canvasId, true)
-      const name = filename(blob, layer.name)
-      await writeFile(await directory.getFileHandle(name, { create: true }), blob)
-      next.files.push({ id, canvasId: layer.canvasId, name, type: blob.type })
     }
 
     const text = JSON.stringify(next, null, 2) + '\n'
     const handle = await this.folder.getFileHandle(SCENE, { create: currentText === null })
-    await writeFile(handle, text, async () => {
-      const onDisk = await (await handle.getFile()).text()
-      if (onDisk !== (currentText ?? '')) {
-        throw new Error(strings.folderChanged)
-      }
-    })
+    await writeFile(handle, text, currentText ?? '')
     this.scene = next
     this.text = text
     if (previous) await this.cleanPreviousFiles(previous, next)
@@ -258,6 +248,9 @@ function folderSetting(database: string, next?: BoardDirectory): Promise<BoardDi
 }
 
 export async function rememberedFolder(next?: BoardDirectory): Promise<BoardDirectory | undefined> {
+  const desktop = await desktopRememberedFolder(next)
+  if (desktop) return desktop
+
   const current = await folderSetting(foldersDb, next)
   if (current) return current
 

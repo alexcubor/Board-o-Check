@@ -1,9 +1,11 @@
 import { strings } from '../i18n'
-import { useEffect, useRef, useState, type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
-import { gridSpacing, layerScreenBox, resizeBounds, resizeProportionally, screenToWorld, touchesCanvasEdge, zoomAt } from '../geometry'
+import { useEffect, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
+import { gridSpacing, layerScreenBox, resizeBounds, resizeProportionally, scaleBounds, screenToWorld, touchesCanvasEdge, zoomAt, type Bounds } from '../geometry'
+import { groupSnapTargets, scaleSelectionGroup, selectionGroup, type SelectionGroup } from '../groupTransform'
 import { hitsImagePixel, imagePixelGeometry } from '../imageHitTest'
 import { ERASER_SOFT_EDGE, type ErasePoint, type EraseStroke } from '../eraser'
 import { isMediaFile } from '../media'
+import type { PixelSelection } from '../pixelSelection'
 import { snapMove, snapResize, type SnapGuide } from '../snapping'
 import type { BlendMode, Camera, CanvasItem, Dimension, Editing, Handle, LayerItem } from '../types'
 import { LayerNode } from './LayerNode'
@@ -13,6 +15,7 @@ import { ShortcutHints, type ShortcutGesture } from './ShortcutHints'
 import { ToolBar, type ToolBarProps } from './ToolBar'
 
 const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
+const GROUP_EDGES = ['n', 'e', 's', 'w'] as const
 const PINCH_ZOOM_SPEED = 0.01
 const WHEEL_ZOOM_SPEED = 0.0025
 const SNAP_DISTANCE = 6
@@ -57,6 +60,17 @@ type GroupMove = {
   origins: (CanvasItem | LayerItem)[]
 }
 
+type GroupResize = {
+  type: 'group-resize'
+  pointerId: number
+  startX: number
+  startY: number
+  zoom: number
+  handle: Handle
+  group: SelectionGroup
+  targets: Bounds[]
+}
+
 type EraseGesture = {
   type: 'erase'
   pointerId: number
@@ -75,10 +89,20 @@ type Gesture =
   | Marquee
   | EraseGesture
   | GroupMove
+  | GroupResize
   | { type: 'pan'; pointerId: number; lastX: number; lastY: number }
   | (Transform & { type: 'pending-move' })
   | (Transform & { type: 'move' })
   | (Transform & { type: 'resize'; handle: Handle })
+
+function strokeReachesImage({ geometry, stroke }: EraseGesture) {
+  const radius = stroke.diameter / 2
+  return stroke.points.some(([x, y], index) => {
+    const [lastX, lastY] = stroke.points[index - 1] ?? [x, y]
+    return Math.max(lastX, x) + radius >= 0 && Math.min(lastX, x) - radius <= geometry.naturalWidth &&
+      Math.max(lastY, y) + radius >= 0 && Math.min(lastY, y) - radius <= geometry.naturalHeight
+  })
+}
 
 function selectionBox(x: number, y: number, endX: number, endY: number): SelectionBox {
   return { left: Math.min(x, endX), top: Math.min(y, endY), width: Math.abs(endX - x), height: Math.abs(endY - y) }
@@ -128,6 +152,9 @@ type BoardProps = {
   camera: Camera
   cameraRef: RefObject<Camera>
   selection: string[]
+  pixelSelection: PixelSelection | null
+  operationNotice: string | null
+  onLayerContextMenu: (event: ReactMouseEvent, id: string) => void
   selectedId: string | null
   selectedLayerId: string | null
   blendPreview: { id: string; blendMode: BlendMode } | null
@@ -165,6 +192,9 @@ export function Board({
   camera,
   cameraRef,
   selection,
+  pixelSelection,
+  operationNotice,
+  onLayerContextMenu,
   selectedId,
   selectedLayerId,
   blendPreview,
@@ -269,6 +299,22 @@ export function Board({
     return () => element.removeEventListener('wheel', onWheel)
   }, [cameraRef, viewportRef, PINCH_ZOOM_SPEED, WHEEL_ZOOM_SPEED])
 
+  function applyGroupResize(group: SelectionGroup, box: Bounds) {
+    const updates = scaleSelectionGroup(group, box)
+    if (updates.canvases.size) {
+      callbacks.current.onLiveUpdate(canvasesRef.current.map((canvas) => {
+        const bounds = updates.canvases.get(canvas.id)
+        return bounds ? { ...canvas, ...bounds } : canvas
+      }))
+    }
+    if (updates.layers.size) {
+      callbacks.current.onLiveLayers(layersRef.current.map((layer) => {
+        const bounds = updates.layers.get(layer.id)
+        return bounds ? { ...layer, ...bounds } : layer
+      }))
+    }
+  }
+
   useEffect(() => {
     let lastMove: PointerEvent | undefined
 
@@ -276,13 +322,13 @@ export function Board({
       const current = gesture.current
       if (!current) return
       gesture.current = null
-      if (current.type === 'move' || current.type === 'resize' || current.type === 'group-move') {
+      if (current.type === 'move' || current.type === 'resize' || current.type === 'group-move' || current.type === 'group-resize') {
         if (cancelled) callbacks.current.onGestureCancel()
         else callbacks.current.onGestureEnd()
       }
       if (current.type === 'erase') {
         setEraseDraft(null)
-        if (!cancelled) callbacks.current.onEraseStroke(current.id, current.mediaId, current.stroke)
+        if (!cancelled && strokeReachesImage(current)) callbacks.current.onEraseStroke(current.id, current.mediaId, current.stroke)
       }
       if (cancelled && (current.type === 'marquee' || current.type === 'group-move')) {
         callbacks.current.onSelectionChange(current.previous)
@@ -302,7 +348,7 @@ export function Board({
     const onPointerUp = (event: PointerEvent) => {
       const current = gesture.current
       if (!current || current.pointerId !== event.pointerId) return
-      if (current.type !== 'pan' && current.type !== 'resize') move(event)
+      if (current.type !== 'pan' && current.type !== 'resize' && current.type !== 'group-resize') move(event)
       const active = gesture.current
       if (active?.type === 'pending-select') {
         callbacks.current.onSelectionChange(clickSelection(active.previous, active.canvasId, active.additive))
@@ -324,7 +370,7 @@ export function Board({
       if (event.key === 'Alt' || event.code.startsWith('Alt')) setAltPressed(event.altKey)
       const current = gesture.current
       if (
-        lastMove && (current?.type === 'resize' || (current?.type === 'move' && 'canvasId' in current.origin)) &&
+        lastMove && (current?.type === 'resize' || current?.type === 'group-resize' || (current?.type === 'move' && 'canvasId' in current.origin)) &&
         (event.key === 'Meta' || event.key === 'Control')
       ) {
         move(lastMove, event.metaKey || event.ctrlKey)
@@ -334,7 +380,8 @@ export function Board({
     const onKeyDown = (event: KeyboardEvent) => {
       updateModifiers(event)
       const erasing = gesture.current?.type === 'erase'
-      const undoStroke = erasing && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z'
+      const undoStroke = erasing && (event.metaKey || event.ctrlKey) &&
+        (event.code === 'KeyZ' || event.key.toLowerCase() === 'z')
       if (erasing && event.code === 'KeyV' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
         !event.isComposing) finishGesture(true)
       if ((event.key === 'Escape' || undoStroke) && gesture.current) {
@@ -382,6 +429,18 @@ export function Board({
         }
         setMarquee(screenBox)
         callbacks.current.onSelectionChange(current.additive ? [...new Set([...current.previous, ...hits])] : hits)
+        return
+      }
+
+      if (current.type === 'group-resize') {
+        const { group, targets, handle } = current
+        const dx = (event.clientX - current.startX) / current.zoom
+        const dy = (event.clientY - current.startY) / current.zoom
+        const proposed = resizeProportionally(group.bounds, handle, dx, dy, modified)
+        const { box, guides } = snapResize(proposed, handle, targets, SNAP_DISTANCE / cameraNow.zoom, true, modified)
+        lastMove = event
+        setSnapGuides(guides)
+        applyGroupResize(group, box)
         return
       }
 
@@ -626,8 +685,7 @@ export function Board({
       : undefined
     const hit = selected ?? itemAtPoint(clientX, clientY)
     if (!hit || !isLayer(hit) || hit.kind !== 'image') return
-    const element = document.elementsFromPoint(clientX, clientY)
-      .find((candidate) => candidate instanceof HTMLElement && candidate.dataset.layerId === hit.id)
+    const element = currentTarget.querySelector(`[data-layer-id="${CSS.escape(hit.id)}"]`)
     const image = element?.querySelector('img')
     const geometry = image && imagePixelGeometry(image)
     if (!geometry || !cameraRef.current) return
@@ -649,18 +707,20 @@ export function Board({
     for (const element of document.elementsFromPoint(x, y)) {
       if (!(element instanceof HTMLElement)) continue
       if (element.dataset.layerId) {
-        const image = element.querySelector('img')
+        const media = element.querySelector<HTMLImageElement | HTMLVideoElement>('.layer-media')
+        const mask = element.querySelector<HTMLImageElement>('.layer-pixel-mask') ?? undefined
         const layer = layersRef.current.find((item) => item.id === element.dataset.layerId)
-        if (image && !hitsImagePixel(image, x, y, layer?.eraseStrokes)) continue
+        if (media && !hitsImagePixel(media, x, y, layer?.eraseStrokes, mask)) continue
         if (layer) return layer
       }
-      if (element.classList.contains('frame-anchor')) {
-        return canvasesRef.current.find((item) => item.id === element.dataset.id)
-      }
+      const frame = element.classList.contains('frame-anchor')
+        ? element
+        : element.closest('.frame-label')?.closest<HTMLElement>('.frame-anchor')
+      if (frame) return canvasesRef.current.find((item) => item.id === frame.dataset.id)
     }
   }
 
-  function onHandlePointerDown(event: ReactPointerEvent<HTMLDivElement>, item: CanvasItem | LayerItem, handle: Handle) {
+  function onHandlePointerDown(event: ReactPointerEvent<HTMLDivElement>, item: CanvasItem | LayerItem | 'group', handle: Handle) {
     event.stopPropagation()
     event.preventDefault()
     if (gesture.current) return
@@ -670,25 +730,35 @@ export function Board({
       return
     }
     const currentCamera = cameraRef.current
-    const elements = 'canvasId' in item ? layersRef.current : canvasesRef.current
-    const origin = elements.find((element) => element.id === item.id)
-    if (!currentCamera || !origin) return
-
-    callbacks.current.onGestureStart()
-    gesture.current = {
-      type: 'resize',
+    if (!currentCamera) return
+    const start = {
       pointerId: event.pointerId,
-      handle,
       startX: event.clientX,
       startY: event.clientY,
-      origin,
+      handle,
       zoom: currentCamera.zoom,
     }
+
+    if (item === 'group') {
+      const canvases = canvasesRef.current
+      const layers = layersRef.current
+      const group = selectionGroup(selectedIds, canvases, layers)
+      if (!group) return
+      gesture.current = { ...start, type: 'group-resize', group, targets: groupSnapTargets(group, canvases, layers) }
+      if (tools.tool !== 'select') tools.onTool('select')
+    } else {
+      const elements = isLayer(item) ? layersRef.current : canvasesRef.current
+      const origin = elements.find((element) => element.id === item.id)
+      if (!origin) return
+      gesture.current = { ...start, type: 'resize', origin }
+    }
+
+    callbacks.current.onGestureStart()
     setShortcutGesture({ type: 'transform' })
     capture(event)
   }
 
-  function renderHandles(origin: CanvasItem | LayerItem) {
+  function renderHandles(origin: CanvasItem | LayerItem | 'group') {
     return HANDLES.map((handle) => (
       <div
         key={handle}
@@ -699,6 +769,15 @@ export function Board({
     ))
   }
 
+  function resizeGroupDimension(dimension: Dimension, value: number) {
+    if (gesture.current || !Number.isFinite(value)) return
+    const group = selectionGroup(selectedIds, canvasesRef.current, layersRef.current)
+    if (!group || value === group.bounds[dimension]) return
+    callbacks.current.onGestureStart()
+    applyGroupResize(group, scaleBounds(group.bounds, 'se', value / group.bounds[dimension]))
+    callbacks.current.onGestureEnd()
+  }
+
   function screenBlur(item: CanvasItem | LayerItem) {
     const blur = blurPreview?.id === item.id ? blurPreview.value : item.blur ?? 0
     return blur * camera.zoom
@@ -706,6 +785,7 @@ export function Board({
 
   const selectedIds = new Set(selection)
   const singleSelection = selection.length === 1
+  const group = selection.length > 1 ? selectionGroup(selectedIds, canvases, layers) : undefined
 
   function renderLayer(layer: LayerItem, box: ReturnType<typeof layerScreenBox>, flush = false) {
     return (
@@ -714,6 +794,7 @@ export function Board({
         layer={layer}
         blendMode={blendPreview?.id === layer.id ? blendPreview.blendMode : layer.blendMode}
         src={mediaUrls[layer.mediaId ?? layer.id]}
+        pixelMaskSrc={layer.pixelMaskId ? mediaUrls[layer.pixelMaskId] : undefined}
         ready={mediaReady}
         box={box}
         selected={selectedIds.has(layer.id)}
@@ -850,10 +931,15 @@ export function Board({
       className={viewportClass}
       onPointerEnter={(event) => setAltPressed(event.altKey)}
       onPointerDown={onViewportPointerDown}
+      onContextMenu={(event) => {
+        if (gesture.current) return
+        const item = itemAtPoint(event.clientX, event.clientY)
+        if (item && isLayer(item)) onLayerContextMenu(event, item.id)
+      }}
       onPointerMove={(event) => {
         if (tools.tool !== 'eraser') return
         const target = event.target as Element
-        if (target.closest('.board-tools, .zoom-hud, button, input')) {
+        if (target.closest('.board-tools, .zoom-hud, button, input, [data-handle], .group-resize-edge')) {
           setEraserPosition(null)
           return
         }
@@ -894,7 +980,7 @@ export function Board({
             key={canvas.id}
             className={[
               'frame-anchor',
-              selected ? 'is-selected' : '',
+              selected && singleSelection ? 'is-selected' : '',
               dropTargetId === canvas.id ? 'is-drop-target' : '',
             ]
               .filter(Boolean)
@@ -931,7 +1017,7 @@ export function Board({
                 onChange={(dimension, value) => onResizeElement(canvas.id, dimension, value)}
               />
             )}
-            {selectedLayers.map((layer) => renderLayerSelection(layer, layerScreenBox(layer, camera.zoom)))}
+            {singleSelection && selectedLayers.map((layer) => renderLayerSelection(layer, layerScreenBox(layer, camera.zoom)))}
           </div>
         )
       })}
@@ -939,8 +1025,36 @@ export function Board({
       {boardLayers.length > 0 && (
         <div className="board-layers">
           {boardLayers.map((layer) => renderLayer(layer, boardLayerBox(layer)))}
-          {boardSelection.map((layer) => renderLayerSelection(layer, boardLayerBox(layer)))}
+          {singleSelection && boardSelection.map((layer) => renderLayerSelection(layer, boardLayerBox(layer)))}
         </div>
+      )}
+
+      {group && (
+        <div className="layer-selection group-selection" style={layerScreenBox(
+          { ...group.bounds, x: group.bounds.x - camera.x, y: group.bounds.y - camera.y }, camera.zoom,
+        )}>
+          {GROUP_EDGES.map((edge) => (
+            <div key={edge} className="group-resize-edge" data-edge={edge}
+              onPointerDown={(event) => onHandlePointerDown(event, 'group', edge)} />
+          ))}
+          <div className="layer-handles">{renderHandles('group')}</div>
+          <SelectionSize width={group.bounds.width} height={group.bounds.height} onChange={resizeGroupDimension} />
+        </div>
+      )}
+
+      {pixelSelection && (
+        <svg className="pixel-selection-outline" aria-hidden="true"
+          viewBox={`0 0 ${pixelSelection.outline.width} ${pixelSelection.outline.height}`}
+          preserveAspectRatio="none" style={{
+            left: (pixelSelection.bounds.x - camera.x) * camera.zoom,
+            top: (pixelSelection.bounds.y - camera.y) * camera.zoom,
+            width: pixelSelection.bounds.width * camera.zoom,
+            height: pixelSelection.bounds.height * camera.zoom,
+          }}>
+          <path d={pixelSelection.outline.path} stroke="#fff" vectorEffect="non-scaling-stroke" />
+          <path className="pixel-selection-dashes" d={pixelSelection.outline.path} stroke="#111"
+            vectorEffect="non-scaling-stroke" />
+        </svg>
       )}
 
       {marquee && <div className="marquee-selection" style={marquee} aria-hidden="true" />}
@@ -977,7 +1091,7 @@ export function Board({
 
       <ToolBar {...tools} />
 
-      {note && <div className="drop-note">{note}</div>}
+      {(operationNotice || note) && <div className="drop-note" role="status">{operationNotice || note}</div>}
       {!empty && (
         <ShortcutHints
           selection={selectedLayerId ? 'layer' : selectedId ? 'canvas' : 'board'}

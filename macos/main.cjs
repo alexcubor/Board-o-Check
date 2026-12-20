@@ -3,7 +3,9 @@ const { spawn } = require('node:child_process')
 const { existsSync, readFileSync } = require('node:fs')
 const { join, resolve } = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
+const { registerBoardFolders } = require('./boardFolders.cjs')
 
+const APP_NAME = 'Board’o’Check'
 const origin = 'http://localhost:5173'
 const entry = 'node_modules/vite/bin/vite.js'
 const nearby = resolve(process.resourcesPath, '../../../../..')
@@ -82,7 +84,12 @@ function openWindow() {
     minWidth: 740,
     minHeight: 480,
     backgroundColor: '#1e1e1e',
-    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+    webPreferences: {
+      preload: join(__dirname, 'preload.cjs'),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
   })
   const contents = window.webContents
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -95,6 +102,8 @@ function openWindow() {
   void loadBoard()
 }
 
+app.name = APP_NAME
+
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
@@ -105,9 +114,9 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     app.dock.setIcon(join(process.resourcesPath, 'dock-icon.png'))
     const russian = app.getLocale().startsWith('ru')
-    app.name = 'Board’o’Check'
+    registerBoardFolders(origin, () => window)
     Menu.setApplicationMenu(Menu.buildFromTemplate([
-      { role: 'appMenu' },
+      { role: 'appMenu', label: APP_NAME },
       {
         label: russian ? 'Правка' : 'Edit',
         submenu: [{ role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }],

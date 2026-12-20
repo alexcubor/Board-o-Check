@@ -442,49 +442,40 @@ button.canvas-disclosure:hover {
 .eraser-options {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px;
-  border: 1px solid var(--widget-hi);
-  border-radius: var(--radius);
-  background: var(--panel);
+  gap: 6px;
 }
 
 .tool-bar button {
   display: grid;
-  width: 25px;
-  height: 23px;
+  width: 36px;
+  height: 34px;
   place-items: center;
   padding: 0;
   border: 0;
   border-radius: var(--radius);
-  background: transparent;
-  color: var(--dim);
+  background: var(--widget);
+  color: var(--text);
   cursor: pointer;
 }
 
 .tool-bar button:hover {
   background: var(--widget-hi);
-  color: var(--text);
 }
 
 .tool-bar button[aria-pressed='true'] {
   background: var(--accent);
-  color: var(--text);
+  color: var(--accent-ring);
 }
 
 .tool-bar svg {
-  width: var(--icon);
-  height: var(--icon);
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.35;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+  width: 23px;
+  height: 23px;
+  fill: currentColor;
 }
 
 .eraser-options {
-  gap: 8px;
-  padding: 4px 5px;
+  gap: 10px;
+  text-shadow: 0 1px 3px #111;
 }
 
 .eraser-option {
@@ -620,6 +611,86 @@ button.canvas-disclosure:hover {
   pointer-events: none;
 }
 
+.pixel-selection-outline {
+  position: absolute;
+  z-index: 4;
+  overflow: visible;
+  pointer-events: none;
+  fill: none;
+  stroke-width: 1;
+}
+
+.pixel-selection-dashes {
+  stroke-dasharray: 4 4;
+  animation: selection-dash 0.7s linear infinite;
+}
+
+@keyframes selection-dash {
+  to { stroke-dashoffset: -8; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pixel-selection-dashes { animation: none; }
+}
+
+.layer-context-menu {
+  position: fixed;
+  z-index: 10;
+  width: 152px;
+  padding: 3px;
+  border: 1px solid var(--widget-hi);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.layer-context-menu button {
+  width: 100%;
+  height: 23px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.layer-context-menu button:hover,
+.layer-context-menu button:focus-visible {
+  background: var(--accent);
+}
+
+.group-selection {
+  z-index: 4;
+}
+
+.group-resize-edge {
+  position: absolute;
+  pointer-events: auto;
+}
+
+.group-resize-edge[data-edge='n'],
+.group-resize-edge[data-edge='s'] {
+  right: 0;
+  left: 0;
+  height: 12px;
+  transform: translateY(-50%);
+  cursor: ns-resize;
+}
+
+.group-resize-edge[data-edge='n'] { top: 0; }
+.group-resize-edge[data-edge='s'] { top: 100%; }
+
+.group-resize-edge[data-edge='w'],
+.group-resize-edge[data-edge='e'] {
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  transform: translateX(-50%);
+  cursor: ew-resize;
+}
+
+.group-resize-edge[data-edge='w'] { left: 0; }
+.group-resize-edge[data-edge='e'] { left: 100%; }
+
 .layer-handles {
   position: absolute;
   left: 50%;
@@ -646,7 +717,7 @@ button.canvas-disclosure:hover {
   position: absolute;
   z-index: 4;
   left: 6px;
-  right: calc(50% + 37px);
+  right: calc(50% + 46px);
   bottom: 10px;
   display: flex;
   gap: 5px;
@@ -764,6 +835,15 @@ button.canvas-disclosure:hover {
 .layer-select {
   cursor: grab;
 }
+
+.layer-name-editor {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
 
 .layer-row.is-dragging .layer-select {
   opacity: 0.5;
@@ -969,6 +1049,25 @@ button.canvas-disclosure:hover {
 
 .effect-add {
   text-align: left;
+}
+
+.property-export {
+  display: grid;
+  gap: 4px;
+}
+
+.property-export button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.property-export p {
+  margin: 0;
+  color: var(--dim);
+}
+
+.property-export [role='alert'] {
+  color: #ffb0a7;
 }
 
 .effect-row {

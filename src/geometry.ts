@@ -20,6 +20,13 @@ export function layerScreenBox({ x, y, width, height }: Bounds, zoom: number) {
   }
 }
 
+export function fitLayerMedia(box: Bounds, sourceWidth: number, sourceHeight: number, cover: boolean) {
+  const scale = (cover ? Math.max : Math.min)(box.width / sourceWidth, box.height / sourceHeight)
+  const width = sourceWidth * scale
+  const height = sourceHeight * scale
+  return { x: box.x + (box.width - width) / 2, y: box.y + (box.height - height) / 2, width, height, scale }
+}
+
 export function touchesCanvasEdge(layer: Bounds, canvas: Bounds) {
   const tolerance = 0.000001
   return Math.abs(layer.x) < tolerance ||

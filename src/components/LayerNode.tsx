@@ -15,16 +15,28 @@ type LayerNodeProps = {
   flush: boolean
   blur: number
   eraseDraft?: EraseStroke
+  pixelMaskSrc?: string
 }
 
-export function LayerNode({ layer, blendMode, src, ready, box, selected, flush, blur, eraseDraft }: LayerNodeProps) {
+export function LayerNode({ layer, blendMode, src, ready, box, selected, flush, blur, eraseDraft, pixelMaskSrc }: LayerNodeProps) {
   const mediaRef = useRef<HTMLVideoElement>(null)
   const [playing, setPlaying] = useState(false)
   const maskId = useId()
   const [imageSize, setImageSize] = useState<{ src: string; width: number; height: number }>()
   const hasMask = layer.kind === 'image' && imageSize && imageSize.src === src &&
     (layer.eraseStrokes?.length || eraseDraft)
-  const mediaStyle = { mixBlendMode: blendMode, filter: blur ? `blur(${blur}px)` : undefined }
+  const masks = []
+  if (hasMask) masks.push(`url("#${maskId}")`)
+  if (pixelMaskSrc) masks.push(`url("${pixelMaskSrc}")`)
+  const mediaStyle = {
+    mixBlendMode: blendMode,
+    filter: blur ? `blur(${blur}px)` : undefined,
+    maskImage: masks.length ? masks.join(', ') : undefined,
+    maskSize: flush ? 'cover' : 'contain',
+    maskPosition: 'center',
+    maskRepeat: 'no-repeat',
+    maskComposite: 'intersect',
+  }
   function togglePlay(event: MouseEvent<HTMLButtonElement>) {
     event.stopPropagation()
     const media = mediaRef.current
@@ -61,7 +73,7 @@ export function LayerNode({ layer, blendMode, src, ready, box, selected, flush, 
             src={src}
             alt={layer.name}
             draggable={false}
-            style={hasMask ? { ...mediaStyle, maskImage: `url("#${maskId}")` } : mediaStyle}
+            style={mediaStyle}
             onLoad={(event) => {
               const { naturalWidth, naturalHeight } = event.currentTarget
               setImageSize({ src, width: naturalWidth, height: naturalHeight })
@@ -75,6 +87,7 @@ export function LayerNode({ layer, blendMode, src, ready, box, selected, flush, 
         <ImageEraseMask id={maskId} width={imageSize.width} height={imageSize.height}
           displayWidth={box.width} displayHeight={box.height} flush={flush} strokes={layer.eraseStrokes} draft={eraseDraft} />
       )}
+      {pixelMaskSrc && <img className="layer-pixel-mask" src={pixelMaskSrc} alt="" hidden />}
       {src && layer.kind === 'video' && (
         <button
           type="button"

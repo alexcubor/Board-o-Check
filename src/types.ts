@@ -39,6 +39,7 @@ export type LayerItem = {
   height: number
   blendMode: BlendMode
   eraseStrokes?: EraseStroke[]
+  pixelMaskId?: string
   hidden?: boolean
   blur?: number
 }

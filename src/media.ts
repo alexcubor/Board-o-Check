@@ -1,10 +1,16 @@
 import { strings } from './i18n'
+import type { LayerItem } from './types'
 const DB_NAME = 'board'
 const DB_VERSION = 1
 const STORE = 'videos'
 
 const VIDEO_EXT = /\.(mp4|m4v|webm|ogg|ogv|mov|mkv|avi|mpeg|mpg|3gp)$/i
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i
+
+export function layerAssetIds(layer: LayerItem) {
+  const id = layer.mediaId ?? layer.id
+  return layer.pixelMaskId ? [id, layer.pixelMaskId] : [id]
+}
 
 export function isVideoFile(file: File) {
   return file.type.startsWith('video/') || VIDEO_EXT.test(file.name)

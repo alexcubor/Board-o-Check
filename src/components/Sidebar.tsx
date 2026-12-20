@@ -1,5 +1,5 @@
 import { strings } from '../i18n'
-import { useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type DragEvent, type MouseEvent, type ReactNode } from 'react'
 import type { CanvasItem, Editing, LayerItem } from '../types'
 import { NameField } from './NameField'
 
@@ -19,6 +19,7 @@ type SidebarProps = {
   onRename: (id: string, value: string) => void
   onRenameCancel: () => void
   onSelectLayer: (id: string, additive: boolean) => void
+  onLayerContextMenu: (event: MouseEvent, id: string) => void
   onLayerVisibility: (id: string, visible: boolean) => void
   onReorderLayer: (id: string, targetId: string, side: DropSide) => void
 }
@@ -36,6 +37,7 @@ export function Sidebar({
   onRename,
   onRenameCancel,
   onSelectLayer,
+  onLayerContextMenu,
   onLayerVisibility,
   onReorderLayer,
 }: SidebarProps) {
@@ -78,6 +80,12 @@ export function Sidebar({
 
   function renderLayer(layer: LayerItem) {
     const layerSelected = selection.includes(layer.id)
+    const editingHere = editing?.id === layer.id && editing.where === 'sidebar'
+    const icon = (
+      <span className="layer-kind" role="img" aria-label={layer.kind === 'video' ? strings.video : strings.image}>
+        <MediaIcon video={layer.kind === 'video'} />
+      </span>
+    )
     return (
       <li key={layer.id}>
         <div
@@ -88,6 +96,7 @@ export function Sidebar({
             layer.id === draggedId && 'is-dragging',
           ].filter(Boolean).join(' ')}
           data-drop-side={dropTarget?.id === layer.id ? dropTarget.side : undefined}
+          onContextMenu={editingHere ? undefined : (event) => onLayerContextMenu(event, layer.id)}
           onDragOver={(event) => {
             const side = getDropSide(event, layer)
             if (!side) return
@@ -108,22 +117,31 @@ export function Sidebar({
             onReorderLayer(source.id, layer.id, side)
           }}
         >
-          <button
-            type="button"
-            className="layer-select"
-            draggable
-            onDragStart={(event) => startDrag(event, layer)}
-            onDragEnd={endDrag}
-            aria-current={layerSelected ? 'true' : undefined}
-            onClick={(event) => onSelectLayer(layer.id, event.shiftKey)}
-          >
-            <span className="layer-kind" role="img" aria-label={layer.kind === 'video' ? strings.video : strings.image}>
-              <MediaIcon video={layer.kind === 'video'} />
-            </span>
-            <span className="name" title={layer.name}>
-              {layer.name}
-            </span>
-          </button>
+          {editingHere ? (
+            <div className="layer-name-editor">
+              {icon}
+              <NameField
+                initial={layer.name}
+                label={strings.elementName}
+                onCommit={(value) => onRename(layer.id, value)}
+                onCancel={onRenameCancel}
+              />
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="layer-select"
+              draggable
+              onDragStart={(event) => startDrag(event, layer)}
+              onDragEnd={endDrag}
+              aria-current={layerSelected ? 'true' : undefined}
+              onClick={(event) => onSelectLayer(layer.id, event.shiftKey)}
+              onDoubleClick={() => onRenameStart(layer.id)}
+            >
+              {icon}
+              <span className="name">{layer.name}</span>
+            </button>
+          )}
           <button
             type="button"
             className="layer-visibility"
@@ -197,7 +215,7 @@ export function Sidebar({
                       onDoubleClick={() => onRenameStart(canvas.id)}
                     >
                       <FrameIcon />
-                      <span className="name" title={canvas.name}>
+                      <span className="name">
                         {canvas.name}
                       </span>
                       <span className="meta">

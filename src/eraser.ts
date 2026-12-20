@@ -11,6 +11,20 @@ export const MIN_ERASER_SIZE = 1
 export const MAX_ERASER_SIZE = 1000
 export const ERASER_SOFT_EDGE = 0.94
 
+export function eraserBands({ diameter, softness }: EraseStroke) {
+  if (!softness) return [{ width: diameter, opacity: 1 }]
+  const bands = 12
+  let previousOpacity = 0
+  return Array.from({ length: bands }, (_, index) => {
+    const progress = (index + 1) / bands
+    const width = diameter * (1 - ERASER_SOFT_EDGE * softness / 100 * index / (bands - 1))
+    const totalOpacity = progress * progress * (3 - 2 * progress)
+    const opacity = (totalOpacity - previousOpacity) / (1 - previousOpacity)
+    previousOpacity = totalOpacity
+    return { width, opacity }
+  })
+}
+
 export function erasesPixel(strokes: EraseStroke[], x: number, y: number) {
   return strokes.some(({ diameter, softness, points }) => {
     const radius = diameter / 2 * (1 - ERASER_SOFT_EDGE * softness / 100)

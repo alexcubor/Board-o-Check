@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import { LayerRasterError } from '../layerRaster'
 import { strings } from '../i18n'
 import type { BlendMode, CanvasItem, Dimension, LayerItem } from '../types'
 import { BlendMenu } from './BlendMenu'
@@ -8,6 +10,7 @@ import { ScrubSlider } from './ScrubSlider'
 type Props = {
   selectionCount: number
   item: CanvasItem | LayerItem | undefined
+  onExport: (item: CanvasItem | LayerItem) => Promise<void>
   onRename: (id: string, name: string) => void
   onMove: (id: string, axis: 'x' | 'y', value: number) => void
   onResize: (id: string, dimension: Dimension, value: number) => void
@@ -17,9 +20,30 @@ type Props = {
   onPreviewBlur: (id: string, blur: number | null) => void
 }
 
-export function PropertiesPanel({ item, selectionCount, onRename, onMove, onResize, onBlend, onPreviewBlend, onBlurChange, onPreviewBlur }: Props) {
+export function PropertiesPanel({ item, selectionCount, onExport, onRename, onMove, onResize, onBlend, onPreviewBlend, onBlurChange, onPreviewBlur }: Props) {
   const layer = item && 'canvasId' in item ? item : undefined
   const type = layer ? (layer.kind === 'image' ? strings.image : strings.video) : strings.canvas
+
+  const [exporting, setExporting] = useState(false)
+  const [result, setResult] = useState<{ id: string; message: string; error?: boolean }>()
+  const exportResult = result?.id === item?.id ? result : undefined
+
+  async function exportSelection() {
+    if (!item || exporting) return
+    setExporting(true)
+    setResult(undefined)
+    try {
+      await onExport(item)
+      setResult({ id: item.id, message: strings.exportSaved })
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        const message = error instanceof LayerRasterError ? error.message : strings.exportFailed
+        setResult({ id: item.id, message, error: true })
+      }
+    } finally {
+      setExporting(false)
+    }
+  }
 
   return (
     <aside className="properties-panel" aria-label={strings.properties}>
@@ -89,6 +113,12 @@ export function PropertiesPanel({ item, selectionCount, onRename, onMove, onResi
               </div>
             )}
           </section>
+          <div className="property-export">
+            <button type="button" className="effect-add" disabled={exporting} onClick={() => void exportSelection()}>
+              {exporting ? strings.exportingPng : strings.exportPng}
+            </button>
+            {exportResult && <p role={exportResult.error ? 'alert' : 'status'}>{exportResult.message}</p>}
+          </div>
         </div>
       ) : <p className="empty-side">{strings.selectObject}</p>}
     </aside>
