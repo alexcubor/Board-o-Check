@@ -1,7 +1,8 @@
 import { strings } from '../i18n'
-import { useEffect, useRef, useState, type DragEvent, type MouseEvent, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type DragEvent, type MouseEvent, type ReactNode } from 'react'
 import type { CanvasItem, Editing, LayerItem } from '../types'
 import { NameField } from './NameField'
+import { ScrubSlider } from './ScrubSlider'
 
 type DropSide = 'before' | 'after'
 type DropTarget = { id: string; side: DropSide }
@@ -11,9 +12,8 @@ type SidebarProps = {
   canvases: CanvasItem[]
   layers: LayerItem[]
   selection: string[]
-  selectedLayerId: string | null
   editing: Editing
-  onCreate: () => void
+  onCreateLayer: () => void
   onFocus: (id: string) => void
   onRenameStart: (id: string) => void
   onRename: (id: string, value: string) => void
@@ -21,6 +21,9 @@ type SidebarProps = {
   onSelectionChange: (selection: string[]) => void
   onLayerContextMenu: (event: MouseEvent, id: string) => void
   onLayerVisibility: (id: string, visible: boolean) => void
+  onToggleLayerMask: (id: string) => void
+  onLayerOpacity: (id: string, percent: number) => void
+  onPreviewLayerOpacity: (id: string, percent: number | null) => void
   onReorderLayer: (id: string, targetId: string, side: DropSide) => void
 }
 
@@ -29,9 +32,8 @@ export function Sidebar({
   canvases,
   layers,
   selection,
-  selectedLayerId,
   editing,
-  onCreate,
+  onCreateLayer,
   onFocus,
   onRenameStart,
   onRename,
@@ -39,9 +41,14 @@ export function Sidebar({
   onSelectionChange,
   onLayerContextMenu,
   onLayerVisibility,
+  onToggleLayerMask,
+  onLayerOpacity,
+  onPreviewLayerOpacity,
   onReorderLayer,
 }: SidebarProps) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+  const listRef = useRef<HTMLUListElement>(null)
+  const revealed = useRef('')
   const rangeAnchor = useRef<{ id: string; selection: string[] } | null>(null)
   const dragSource = useRef<LayerItem | null>(null)
   const [draggedId, setDraggedId] = useState<string | null>(null)
@@ -55,11 +62,41 @@ export function Sidebar({
   const boardLayers = stacks.get(null)
   const isExpanded = (id: string) => expanded[id] ?? selection.includes(id)
 
-  const parentId = layers.find((layer) => layer.id === selectedLayerId)?.canvasId
-  useEffect(() => {
-    if (!parentId) return
-    setExpanded((current) => current[parentId] ? current : { ...current, [parentId]: true })
-  }, [parentId])
+  useLayoutEffect(() => {
+    const list = listRef.current
+    if (!list) return
+    const selected = new Set(selection)
+    const parents = [...stacks.keys()].filter((id): id is string =>
+      id !== null && Boolean(stacks.get(id)?.some((layer) => selected.has(layer.id))),
+    )
+    const revealKey = JSON.stringify([selection, parents])
+    if (revealed.current === revealKey) return
+
+    const closed = parents.filter((id) => !isExpanded(id))
+    if (closed.length) {
+      setExpanded((current) => ({ ...current, ...Object.fromEntries(closed.map((id) => [id, true])) }))
+      return
+    }
+
+    revealed.current = revealKey
+    const rows = new Map(Array.from(list.querySelectorAll<HTMLElement>('[data-sidebar-id]'))
+      .map((row) => [row.dataset.sidebarId, row]))
+    const selectedLayers = selection.filter((id) => rows.get(id)?.classList.contains('layer-row'))
+    const ids = selectedLayers.length ? selectedLayers : selection
+    const boxes = ids.flatMap((id) => {
+      const row = rows.get(id)
+      return row ? [row.getBoundingClientRect()] : []
+    })
+    const last = boxes.at(-1)
+    if (!last) return
+
+    let top = Math.min(...boxes.map((box) => box.top))
+    let bottom = Math.max(...boxes.map((box) => box.bottom))
+    if (bottom - top > list.clientHeight) ({ top, bottom } = last)
+    const viewport = list.getBoundingClientRect()
+    if (top < viewport.top) list.scrollTop += top - viewport.top
+    else if (bottom > viewport.top + list.clientHeight) list.scrollTop += bottom - viewport.top - list.clientHeight
+  })
 
   function selectRow(event: MouseEvent, id: string, canvas = false) {
     const additive = event.metaKey || event.ctrlKey
@@ -124,6 +161,7 @@ export function Sidebar({
   function getDropSide(event: DragEvent<HTMLDivElement>, layer: LayerItem): DropSide | undefined {
     const source = dragSource.current
     if (!source || source.id === layer.id || source.canvasId !== layer.canvasId) return
+    if (selection.includes(source.id) && selection.includes(layer.id)) return
     const row = event.currentTarget.getBoundingClientRect()
     return event.clientY < row.top + row.height / 2 ? 'before' : 'after'
   }
@@ -131,6 +169,8 @@ export function Sidebar({
   function renderLayer(layer: LayerItem) {
     const layerSelected = selection.includes(layer.id)
     const editingHere = editing?.id === layer.id && editing.where === 'sidebar'
+    const dragging = layer.id === draggedId ||
+      (layerSelected && draggedId !== null && selection.includes(draggedId) && layer.canvasId === dragSource.current?.canvasId)
     const icon = (
       <span className="layer-kind" role="img" aria-label={layer.kind === 'video' ? strings.video : strings.image}>
         <MediaIcon video={layer.kind === 'video'} />
@@ -143,8 +183,9 @@ export function Sidebar({
             'layer-row',
             layerSelected && 'is-selected',
             layer.hidden && 'is-hidden',
-            layer.id === draggedId && 'is-dragging',
+            dragging && 'is-dragging',
           ].filter(Boolean).join(' ')}
+          data-sidebar-id={layer.id}
           data-drop-side={dropTarget?.id === layer.id ? dropTarget.side : undefined}
           onContextMenu={editingHere ? undefined : (event) => onLayerContextMenu(event, layer.id)}
           onDragOver={(event) => {
@@ -167,6 +208,16 @@ export function Sidebar({
             onReorderLayer(source.id, layer.id, side)
           }}
         >
+          {(layer.pixelMaskId || Boolean(layer.eraseStrokes?.length)) && (
+            <button type="button" className="layer-mask-toggle" title={strings.layerMask}
+              aria-label={strings.layerMask} aria-pressed={!layer.maskDisabled}
+              onClick={(event) => {
+                if (event.shiftKey || event.detail === 0) onToggleLayerMask(layer.id)
+                else selectRow(event, layer.id)
+              }}>
+              <MaskIcon disabled={Boolean(layer.maskDisabled)} />
+            </button>
+          )}
           {editingHere ? (
             <div className="layer-name-editor">
               {icon}
@@ -192,6 +243,12 @@ export function Sidebar({
               <span className="name">{layer.name}</span>
             </button>
           )}
+          <div className="layer-opacity">
+            <ScrubSlider label={strings.layerOpacity(layer.name)} value={Math.round((layer.opacity ?? 1) * 100)}
+              maximum={100} unit="%" step={1}
+              onPreview={(value) => onPreviewLayerOpacity(layer.id, value)}
+              onCommit={(value) => onLayerOpacity(layer.id, value)} />
+          </div>
           <button
             type="button"
             className="layer-visibility"
@@ -207,20 +264,21 @@ export function Sidebar({
 
   return (
     <aside className="sidebar">
+      {folderControls}
+
       <div className="section-head">
-        <span>{boardLayers ? strings.elements : strings.canvases}</span>
+        <span>{layers.length ? strings.layers : strings.canvases}</span>
         <span className="count">{canvases.length + (boardLayers?.length ?? 0)}</span>
-        <button type="button" className="add-btn" onClick={onCreate} aria-label={strings.newCanvas}>
+        <button type="button" className="add-layer-btn" onClick={onCreateLayer}
+          aria-label={strings.addEmptyLayer} title={strings.addEmptyLayer}>
           +
         </button>
       </div>
 
-      {folderControls}
-
       {canvases.length === 0 && !boardLayers ? (
         <p className="empty-side">{strings.noElements}</p>
       ) : (
-        <ul className="canvas-list">
+        <ul className="canvas-list" ref={listRef}>
           {boardLayers?.map(renderLayer)}
           {canvases.map((canvas) => {
             const selected = selection.includes(canvas.id)
@@ -230,8 +288,8 @@ export function Sidebar({
             const branchId = `sidebar-layers-${canvas.id}`
 
             return (
-              <li key={canvas.id}>
-                <div className={selected ? 'canvas-row is-selected' : 'canvas-row'}>
+              <li className="canvas-branch" key={canvas.id}>
+                <div className={selected ? 'canvas-row is-selected' : 'canvas-row'} data-sidebar-id={canvas.id}>
                   {stack ? (
                     <button
                       type="button"
@@ -297,6 +355,15 @@ function MediaIcon({ video }: { video: boolean }) {
   return (
     <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       {video ? <path d="M2 4h8v8H2zM10 7l4-2v6l-4-2" /> : <path d="M2 2h12v12H2zM2 11l4-4 3 3 2-2 3 3M10.5 5h.01" />}
+    </svg>
+  )
+}
+
+function MaskIcon({ disabled }: { disabled: boolean }) {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path fill="currentColor" fillRule="evenodd" d="M3 2.5h10a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1Zm5 2.5a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z" />
+      {disabled && <path d="M2 2l12 12M14 2 2 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />}
     </svg>
   )
 }

@@ -11,7 +11,7 @@ type Options = {
   session: RefObject<FolderSession | null>
   ready: boolean
   readDocument: () => BoardDocument
-  onOpen: (doc: BoardDocument, media: Map<string, Blob>) => void
+  onOpen: (doc: BoardDocument, media: Map<string, Blob>, viewKey: string) => void
 }
 
 export function useBoardFolder({ session, ready, readDocument, onOpen }: Options) {
@@ -24,6 +24,7 @@ export function useBoardFolder({ session, ready, readDocument, onOpen }: Options
   const dirty = useRef(false)
   const queue = useRef<Promise<void>>(Promise.resolve())
   const supported = Boolean(folderPicker())
+  const afterSave = useCallback(() => queue.current.catch(() => undefined), [])
 
   const save = useCallback((doc: BoardDocument) => {
     const current = session.current
@@ -70,7 +71,7 @@ export function useBoardFolder({ session, ready, readDocument, onOpen }: Options
       session.current = { project, media }
       dirty.current = false
       queue.current = Promise.resolve()
-      onOpen(doc, media)
+      onOpen(doc, media, project.viewKey)
       setName(folder.name)
       setRemembered(folder)
       setError(null)
@@ -116,6 +117,7 @@ export function useBoardFolder({ session, ready, readDocument, onOpen }: Options
     rememberedName: remembered?.name,
     opening,
     openingRef,
+    afterSave,
     saving,
     error,
     save,

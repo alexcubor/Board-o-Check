@@ -1,23 +1,19 @@
 import { strings } from '../i18n'
-export type ShortcutGesture =
-  | { type: 'layer'; canvasId: string | null }
-  | { type: 'transform' }
-  | { type: 'pan' }
+export type ShortcutGesture = { canvasId: string | null }
 
 type Hint = { key: string; label: string; active?: boolean }
 
 type ShortcutHintsProps = {
-  selection: 'layer' | 'canvas' | 'board'
   gesture: ShortcutGesture | null
+  resize: 'layer' | 'frame' | null
   parentLocked: boolean
   erasing: boolean
+  maskBrush: boolean
 }
 
-export function ShortcutHints({ selection, gesture, parentLocked, erasing }: ShortcutHintsProps) {
+export function ShortcutHints({ gesture, resize, parentLocked, erasing, maskBrush }: ShortcutHintsProps) {
   const mac = /Mac|iPhone|iPad/.test(navigator.platform)
   const command = mac ? '⌘' : 'Ctrl'
-  const option = mac ? '⌥' : 'Alt'
-  const duplicate = { key: option, label: strings.duplicateDrag }
   let hints: Hint[]
 
   if (erasing) {
@@ -25,7 +21,8 @@ export function ShortcutHints({ selection, gesture, parentLocked, erasing }: Sho
       { key: '[ / ]', label: strings.eraserSizeShortcut },
       { key: 'Shift + [ / ]', label: strings.eraserSoftnessShortcut },
     ]
-  } else if (gesture?.type === 'layer') {
+    if (maskBrush) hints.push({ key: 'X', label: strings.switchMaskBrush })
+  } else if (gesture) {
     hints = [
       {
         key: command,
@@ -33,18 +30,15 @@ export function ShortcutHints({ selection, gesture, parentLocked, erasing }: Sho
         active: parentLocked,
       },
     ]
-  } else if (gesture) {
-    return null
-  } else if (selection === 'layer') {
-    hints = [duplicate, { key: '[ / ]', label: strings.layerOrder }]
-  } else if (selection === 'canvas') {
-    hints = [duplicate]
+  } else if (resize) {
+    hints = [{ key: mac ? '⌥' : 'Alt', label: strings.resizeFromCenter }]
+    if (resize === 'layer') hints.push({ key: command, label: strings.cropLayer })
   } else {
     return null
   }
 
   return (
-    <ul className="shortcut-hints" aria-label={strings.shortcuts}>
+    <ul className={resize && !gesture && !erasing ? 'shortcut-hints is-resize' : 'shortcut-hints'} aria-label={strings.shortcuts}>
       {hints.map(({ key, label, active }) => (
         <li key={key} className={active ? 'is-active' : undefined}>
           <kbd>{key}</kbd>

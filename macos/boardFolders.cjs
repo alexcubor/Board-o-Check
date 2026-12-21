@@ -89,7 +89,7 @@ function registerBoardFolders(origin, getWindow) {
       id = randomUUID()
       grants.set(id, path)
     }
-    return { id, name: basename(path) || path }
+    return { id, name: basename(path) || path, path }
   }
 
   function rootFor(id) {

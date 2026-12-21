@@ -19,11 +19,12 @@ export interface FolderDirectory {
 export const folderPermission = { mode: 'readwrite' } as const
 
 export interface BoardDirectory extends FolderDirectory {
+  readonly path?: string
   queryPermission(options: typeof folderPermission): Promise<PermissionState>
   requestPermission(options: typeof folderPermission): Promise<PermissionState>
 }
 
-type FolderGrant = { id: string; name: string }
+type FolderGrant = { id: string; name: string; path?: string }
 type Reply<T> = { value: T } | { error: 'missing' | 'changed' | 'denied' | 'failed' }
 
 type DesktopFolders = {
@@ -53,6 +54,7 @@ async function unwrap<T>(result: Promise<Reply<T>>): Promise<T> {
 
 class DesktopDirectory implements BoardDirectory {
   readonly name: string
+  readonly path?: string
 
   constructor(
     private readonly api: DesktopFolders,
@@ -60,6 +62,7 @@ class DesktopDirectory implements BoardDirectory {
     private readonly parts: string[] = [],
   ) {
     this.name = parts.at(-1) ?? grant.name
+    this.path = grant.path
   }
 
   async queryPermission(): Promise<PermissionState> { return 'granted' }

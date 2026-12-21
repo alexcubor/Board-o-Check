@@ -2,12 +2,15 @@ import type { EraseStroke } from './eraser'
 
 export type CanvasVariant = { id: string; name: string }
 
+export type MediaCrop = { x: number; y: number; width: number; height: number }
+
 export type LayerVariantState = {
   x: number
   y: number
   width: number
   height: number
   hidden: boolean
+  mediaCrop?: MediaCrop | null
 }
 
 export type LayerVariants = {
@@ -45,19 +48,33 @@ export const BLEND_MODES = [
 
 export type BlendMode = (typeof BLEND_MODES)[number]
 
+export type LiquifyMesh = {
+  sourceMediaId: string
+  sourcePixelMaskId?: string
+  sourceEraseStrokes?: EraseStroke[]
+  step?: 1 | 2 | 4
+  nearest?: boolean
+  offsets: [index: number, dx: number, dy: number][]
+}
+
 export type LayerItem = {
   id: string
   mediaId?: string
   canvasId: string | null
   kind: 'image' | 'video'
+  mediaFit?: 'contain'
+  mediaCrop?: MediaCrop
   name: string
   x: number
   y: number
   width: number
   height: number
   blendMode: BlendMode
+  opacity?: number
   eraseStrokes?: EraseStroke[]
   pixelMaskId?: string
+  maskDisabled?: boolean
+  liquifyMesh?: LiquifyMesh
   hidden?: boolean
   blur?: number
   variantStates?: LayerVariants

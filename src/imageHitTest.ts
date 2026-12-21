@@ -1,4 +1,4 @@
-import { erasesPixel, type EraseStroke } from './eraser'
+import { brushMaskAlpha, type EraseStroke } from './eraser'
 import { fitLayerMedia } from './geometry'
 
 let pixelContext: CanvasRenderingContext2D | null = null
@@ -25,7 +25,6 @@ export function hitsImagePixel(media: MediaElement, clientX: number, clientY: nu
   const x = Math.floor((clientX - left) / scale)
   const y = Math.floor((clientY - top) / scale)
   if (x < 0 || y < 0 || x >= naturalWidth || y >= naturalHeight) return false
-  if (strokes && erasesPixel(strokes, x + 0.5, y + 0.5)) return false
 
   if (!pixelContext) {
     const canvas = document.createElement('canvas')
@@ -36,13 +35,16 @@ export function hitsImagePixel(media: MediaElement, clientX: number, clientY: nu
   if (!pixelContext) return true
 
   try {
+    let alpha = 1
     if (mask?.naturalWidth && mask.naturalHeight) {
       pixelContext.clearRect(0, 0, 1, 1)
       const maskX = Math.floor(x * mask.naturalWidth / naturalWidth)
       const maskY = Math.floor(y * mask.naturalHeight / naturalHeight)
       pixelContext.drawImage(mask, maskX, maskY, 1, 1, 0, 0, 1, 1)
-      if (!pixelContext.getImageData(0, 0, 1, 1).data[3]) return false
+      alpha = pixelContext.getImageData(0, 0, 1, 1).data[3] / 255
     }
+    if (strokes) alpha = brushMaskAlpha(strokes, x + 0.5, y + 0.5, alpha)
+    if (alpha < 0.5 / 255) return false
     if (media instanceof HTMLVideoElement) return true
     pixelContext.clearRect(0, 0, 1, 1)
     pixelContext.drawImage(media, x, y, 1, 1, 0, 0, 1, 1)

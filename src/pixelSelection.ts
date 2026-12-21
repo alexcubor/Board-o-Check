@@ -1,6 +1,8 @@
-import { fitLayerMedia, touchesCanvasEdge, type Bounds } from './geometry'
-import { applyEraser, clipWithPixelMask, loadMedia, loadPixelMask, surface, type RasterSources } from './layerRaster'
+import { fitLayerContent, type fitLayerMedia, layerUsesCoverFit, type Bounds } from './geometry'
+import { encodePng } from './exportPng'
+import { drawBrushStrokes, drawMaskBase, layerPixels, loadMedia, loadPixelMask, surface, type RasterSources } from './layerRaster'
 import { strings } from './i18n'
+import { segmentBox } from './smartSelection'
 import type { CanvasItem, LayerItem } from './types'
 
 export type PixelSelection = {
@@ -10,7 +12,9 @@ export type PixelSelection = {
   outline: { path: string; width: number; height: number }
 }
 
-function intersect(first: Bounds, second: Bounds): Bounds | undefined {
+export type CopiedPixels = { png: Blob; bounds: Bounds }
+
+export function intersect(first: Bounds, second: Bounds): Bounds | undefined {
   const x = Math.max(first.x, second.x)
   const y = Math.max(first.y, second.y)
   const width = Math.min(first.x + first.width, second.x + second.width) - x
@@ -20,7 +24,7 @@ function intersect(first: Bounds, second: Bounds): Bounds | undefined {
 
 function layerMediaBounds(layer: LayerItem, parent: CanvasItem | undefined, width: number, height: number) {
   const world = { ...layer, x: layer.x + (parent?.x ?? 0), y: layer.y + (parent?.y ?? 0) }
-  const fit = fitLayerMedia(world, width, height, Boolean(parent && touchesCanvasEdge(layer, parent)))
+  const fit = fitLayerContent(world, width, height, Boolean(parent && layerUsesCoverFit(layer, parent)), layer.mediaCrop)
   const frame = parent ? intersect(world, parent) : world
   return { fit, bounds: frame && intersect(frame, fit) }
 }
@@ -73,20 +77,60 @@ function outlineFor(bounds: Bounds, fit: PixelSelection['fit'], alpha: HTMLCanva
   return { path: parts.join(''), width, height }
 }
 
-export async function selectLayerPixels(layer: LayerItem, parent: CanvasItem | undefined, source: RasterSources) {
+export async function selectLayerPixels(layer: LayerItem, parent: CanvasItem | undefined, source: RasterSources, prompt?: Bounds) {
   const media = await loadMedia(layer, source)
   const { width, height } = media
-  const { fit, bounds } = layerMediaBounds(layer, parent, width, height)
+  const { fit, bounds: visible } = layerMediaBounds(layer, parent, width, height)
+  const bounds = prompt && visible ? intersect(visible, prompt) : visible
   if (!bounds) return
-
-  const mask = await loadPixelMask(layer, source)
-  const alpha = surface(width, height)
-  alpha.drawImage(media.source, 0, 0)
-  if (layer.eraseStrokes?.length) applyEraser(alpha, layer.eraseStrokes, { x: 0, y: 0, width, height, scale: 1 })
-  if (mask) clipWithPixelMask(alpha, mask, { x: 0, y: 0, width, height })
+  const alpha = await layerPixels(layer, media, source)
+  if (prompt) {
+    const scale = 1024 / Math.max(width, height)
+    const input = surface(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)))
+    const iw = input.canvas.width
+    const ih = input.canvas.height
+    input.fillStyle = '#808080'
+    input.fillRect(0, 0, iw, ih)
+    input.drawImage(alpha.canvas, 0, 0, iw, ih)
+    const sx = iw / fit.width
+    const sy = ih / fit.height
+    const x = (bounds.x - fit.x) * sx
+    const y = (bounds.y - fit.y) * sy
+    const selected = await segmentBox(input.getImageData(0, 0, iw, ih), [x, y, x + bounds.width * sx, y + bounds.height * sy])
+    const bitmap = input.createImageData(iw, ih)
+    for (let index = 0; index < selected.length; index++) bitmap.data[4 * index + 3] = selected[index]
+    input.putImageData(bitmap, 0, 0)
+    alpha.globalCompositeOperation = 'destination-in'
+    alpha.drawImage(input.canvas, 0, 0, width, height)
+    input.canvas.width = 0
+  }
   const outline = outlineFor(bounds, fit, alpha.canvas)
   if (!outline.path) return
   return { alpha: alpha.canvas, fit, bounds, outline }
+}
+
+export async function copySelectedPixels(
+  selection: PixelSelection, layer: LayerItem, parent: CanvasItem | undefined, source: RasterSources,
+): Promise<CopiedPixels | undefined> {
+  const media = await loadMedia(layer, source)
+  const { fit, bounds: visible } = layerMediaBounds(layer, parent, media.width, media.height)
+  const bounds = visible && intersect(selection.bounds, visible)
+  if (!bounds) return
+
+  const width = Math.max(1, Math.ceil(bounds.width / fit.scale))
+  const height = Math.max(1, Math.ceil(bounds.height / fit.scale))
+  const output = surface(width, height)
+  const pixels = await layerPixels(layer, media, source)
+  const sx = width / bounds.width
+  const sy = height / bounds.height
+  output.globalAlpha = layer.opacity ?? 1
+  output.drawImage(pixels.canvas, (fit.x - bounds.x) * sx, (fit.y - bounds.y) * sy, fit.width * sx, fit.height * sy)
+  pixels.canvas.width = 0
+  output.globalAlpha = 1
+  output.globalCompositeOperation = 'destination-in'
+  output.drawImage(selection.alpha, (selection.fit.x - bounds.x) * sx, (selection.fit.y - bounds.y) * sy,
+    selection.fit.width * sx, selection.fit.height * sy)
+  return { png: await encodePng(output, strings.pixelSelectionFailed), bounds }
 }
 
 export async function deleteSelectedPixels(
@@ -99,11 +143,9 @@ export async function deleteSelectedPixels(
 
   const previous = await loadPixelMask(layer, source)
   const context = surface(width, height)
-  if (previous) context.drawImage(previous, 0, 0, width, height)
-  else {
-    context.fillStyle = '#fff'
-    context.fillRect(0, 0, width, height)
-  }
+  const maskFit = { x: 0, y: 0, width, height, scale: 1 }
+  drawMaskBase(context, maskFit, previous)
+  if (layer.eraseStrokes?.length) drawBrushStrokes(context, layer.eraseStrokes, maskFit)
 
   const { fit } = target
   context.beginPath()

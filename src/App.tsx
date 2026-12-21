@@ -1,17 +1,18 @@
 import { strings } from './i18n'
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
 import { Board } from './components/Board'
 import { FolderControls } from './components/FolderControls'
 import { LayerContextMenu } from './components/LayerContextMenu'
 import { PropertiesPanel } from './components/PropertiesPanel'
 import { Sidebar } from './components/Sidebar'
 import { bridgeFile, useBoardBridge, type BoardCommand } from './boardBridge'
-import { captureCanvasView, restoreCanvasView, saveCanvasView, type CanvasView } from './canvasView'
+import { captureBoardView, LOCAL_VIEW_KEY, restoreBoardView, saveBoardView, type BoardView } from './canvasView'
 import { recordVariantEdits, scaleLayerVariants, switchCanvasVariant } from './canvasVariants'
-import { MAX_ERASER_SIZE, MIN_ERASER_SIZE, type BoardTool, type EraseStroke } from './eraser'
-import { exportPng, renderMergedLayers } from './exportPng'
-import { LayerRasterError } from './layerRaster'
-import { deleteSelectedPixels, selectLayerPixels, type PixelSelection } from './pixelSelection'
+import { isMaskBrush, MAX_ERASER_SIZE, MIN_ERASER_SIZE, toolFromCode, type BoardTool, type EraseStroke } from './eraser'
+import { encodePng, exportPng, renderMergedLayers, renderPng } from './exportPng'
+import { layerPixels, LayerRasterError, loadMedia, surface } from './layerRaster'
+import { copySelectedPixels, deleteSelectedPixels, intersect, selectLayerPixels, type CopiedPixels, type PixelSelection } from './pixelSelection'
+import { saveLiquifyMesh, type LiquifyRaster } from './liquify'
 import {
   clamp,
   DEFAULT_CANVAS_HEIGHT,
@@ -52,18 +53,33 @@ const ARROW_STEPS = new Map([
   ['ArrowUp', [0, -1]],
   ['ArrowDown', [0, 1]],
 ])
-
 const LAYER_CLIPBOARD_TYPE = 'application/x-board-o-check-layer'
+const LAYER_CLIPBOARD_ATTRIBUTE = 'data-board-o-check-layer'
 
-type CopiedImage = {
-  token: string
+type CopiedLayer = {
+  kind: 'layer'
   layer: LayerItem
   boardPosition: { x: number; y: number }
 }
 
+type CopiedObjects = {
+  kind: 'objects'
+  canvases: CanvasItem[]
+  layers: LayerItem[]
+  sourceCanvases: CanvasItem[]
+}
+
+type ClipboardContent = { token: string } & (CopiedLayer | CopiedObjects | {
+  kind: 'pixels'
+  image: Promise<CopiedPixels | undefined>
+  name: string
+  canvasId: string | null
+})
+
 type MediaPlacement =
   | { kind: 'bridge'; name?: string }
   | { kind: 'paste'; layer?: LayerItem }
+  | { kind: 'frame'; frame: Bounds; name: string; layer?: LayerItem }
 
 function layerFrame({ x, y, width, height }: LayerItem) {
   return { x, y, width, height }
@@ -108,12 +124,17 @@ export function App() {
   const selectedLayerId = layers.find((layer) => layer.id === primaryId)?.id ?? null
   const [blendPreview, setBlendPreview] = useState<{ id: string; blendMode: BlendMode } | null>(null)
   const [blurPreview, setBlurPreview] = useState<{ id: string; value: number } | null>(null)
+  const [opacityPreview, setOpacityPreview] = useState<{ id: string; value: number } | null>(null)
   const [camera, setCamera] = useState<Camera>(INITIAL_CAMERA)
   const [editing, setEditing] = useState<Editing>(null)
   const [spacePressed, setSpacePressed] = useState(false)
   const [tool, setTool] = useState<BoardTool>('select')
   const [eraserSize, setEraserSize] = useState(40)
   const [eraserSoftness, setEraserSoftness] = useState(25)
+  const [brushOpacity, setBrushOpacity] = useState(100)
+  const [liquifySize, setLiquifySize] = useState(80)
+  const [liquifySoftness, setLiquifySoftness] = useState(65)
+  const [liquifyNearest, setLiquifyNearest] = useState(false)
   const [pixelSelection, setPixelSelection] = useState<PixelSelection | null>(null)
   const [operationNotice, setOperationNotice] = useState<string | null>(null)
   const [layerMenu, setLayerMenu] = useState<{ id: string; x: number; y: number } | null>(null)
@@ -122,15 +143,18 @@ export function App() {
   const layersRef = useRef(layers)
   const cameraRef = useRef(camera)
   const selectionRef = useRef(selection)
+  const toolRef = useRef(tool)
   const selectedIdRef = useRef(selectedId)
   const selectedLayerIdRef = useRef(selectedLayerId)
   const viewportRef = useRef<HTMLDivElement>(null)
   const history = useRef({ past: [] as Doc[], future: [] as Doc[] })
   const pendingMediaIds = useRef(new Set<string>())
-  const copiedImage = useRef<CopiedImage | null>(null)
+  const clipboardContent = useRef<ClipboardContent | null>(null)
   const gestureBefore = useRef<Doc | null>(null)
   const fitted = useRef(false)
-  const pendingView = useRef<CanvasView | null>(null)
+  const viewKey = useRef(LOCAL_VIEW_KEY)
+  const lastViewCanvas = useRef<string | null>(null)
+  const pendingView = useRef<BoardView | null>(null)
   const viewTimer = useRef<number | undefined>(undefined)
   const folderSession = useRef<FolderSession | null>(null)
   const pixelSelectionRef = useRef<PixelSelection | null>(null)
@@ -143,13 +167,15 @@ export function App() {
   layersRef.current = layers
   cameraRef.current = camera
   selectionRef.current = selection
+  toolRef.current = tool
   selectedIdRef.current = selectedId
   selectedLayerIdRef.current = selectedLayerId
 
   const referencedVideoIds = useCallback(() => {
     const ids = new Set(pendingMediaIds.current)
-    const snapshot = copiedImage.current
-    if (snapshot) layerAssetIds(snapshot.layer).forEach((id) => ids.add(id))
+    const snapshot = clipboardContent.current
+    const copied = snapshot?.kind === 'objects' ? snapshot.layers : snapshot?.kind === 'layer' ? [snapshot.layer] : []
+    for (const layer of copied) layerAssetIds(layer).forEach((id) => ids.add(id))
     for (const layer of layersRef.current) layerAssetIds(layer).forEach((id) => ids.add(id))
     for (const doc of history.current.past) for (const layer of doc.layers) layerAssetIds(layer).forEach((id) => ids.add(id))
     for (const doc of history.current.future) for (const layer of doc.layers) layerAssetIds(layer).forEach((id) => ids.add(id))
@@ -219,34 +245,64 @@ export function App() {
     return { width: rect.width, height: rect.height }
   }, [])
 
-  const flushCanvasView = useCallback(() => {
+  const flushBoardView = useCallback(() => {
     window.clearTimeout(viewTimer.current)
     viewTimer.current = undefined
     const view = pendingView.current
     pendingView.current = null
-    if (view) saveCanvasView(view)
+    if (view) saveBoardView(view)
   }, [])
 
+  const queueBoardView = useCallback((next: Camera) => {
+    if (!fitted.current) return
+    const { width, height } = viewportSize()
+    if (width < 10 || height < 10) return
+    const selectedCanvas = selectedIdRef.current ??
+      layersRef.current.find(({ id }) => id === selectedLayerIdRef.current)?.canvasId
+    const canvasId = selectedCanvas ?? lastViewCanvas.current
+    lastViewCanvas.current = canvasesRef.current.some(({ id }) => id === canvasId) ? canvasId : null
+    pendingView.current = captureBoardView({
+      key: viewKey.current,
+      canvasId: lastViewCanvas.current,
+      selection: selectionRef.current,
+      tool: toolRef.current,
+    }, next, width, height)
+    window.clearTimeout(viewTimer.current)
+    viewTimer.current = window.setTimeout(flushBoardView, 200)
+  }, [flushBoardView, viewportSize])
+
   useEffect(() => {
-    window.addEventListener('pagehide', flushCanvasView)
-    return () => {
-      window.removeEventListener('pagehide', flushCanvasView)
-      flushCanvasView()
+    const recordResize = () => queueBoardView(cameraRef.current)
+    const recordLeave = () => {
+      queueBoardView(cameraRef.current)
+      flushBoardView()
     }
-  }, [flushCanvasView])
+    window.addEventListener('resize', recordResize)
+    window.addEventListener('beforeunload', recordLeave)
+    window.addEventListener('pagehide', recordLeave)
+    return () => {
+      window.removeEventListener('resize', recordResize)
+      window.removeEventListener('beforeunload', recordLeave)
+      window.removeEventListener('pagehide', recordLeave)
+      flushBoardView()
+    }
+  }, [flushBoardView, queueBoardView])
 
   useEffect(() => {
     if (fitted.current) return
     const saved = [...canvasesRef.current, ...layersRef.current.filter((layer) => layer.canvasId === null && !layer.hidden)]
-    if (saved.length === 0) return
     const { width, height } = viewportSize()
     if (width < 10 || height < 10) return
     fitted.current = true
-    const restored = restoreCanvasView(canvasesRef.current, width, height)
-    const next = restored?.camera ?? fitCamera(saved, width, height)
+    const restored = restoreBoardView(viewKey.current, { canvases: canvasesRef.current, layers: layersRef.current }, width, height)
+    const next = restored?.camera ?? (saved.length ? fitCamera(saved, width, height) : INITIAL_CAMERA)
+    lastViewCanvas.current = restored?.canvasId ?? null
     cameraRef.current = next
     setCamera(next)
-    if (restored) setSelection([restored.id])
+    if (restored) {
+      setSelection(restored.selection)
+      setTool(restored.tool)
+    }
   }, [viewportSize])
 
   const applyDoc = useCallback((next: Doc) => {
@@ -269,8 +325,9 @@ export function App() {
     setOperationNotice(null)
   }, [])
 
-  const openFolderDocument = useCallback((doc: Doc, media: Map<string, Blob>) => {
-    flushCanvasView()
+  const openFolderDocument = useCallback((doc: Doc, media: Map<string, Blob>, key: string) => {
+    flushBoardView()
+    viewKey.current = key
     fitted.current = true
     const urls = Object.fromEntries([...media].map(([id, blob]) => [id, URL.createObjectURL(blob)]))
     setMediaUrls((current) => {
@@ -278,38 +335,33 @@ export function App() {
       return urls
     })
     history.current = { past: [], future: [] }
-    copiedImage.current = null
+    clipboardContent.current = null
     clearPixelSelection()
     setLayerMenu(null)
     applyDoc(doc)
     setBlendPreview(null)
     setBlurPreview(null)
+    setOpacityPreview(null)
     const { width, height } = viewportSize()
-    const restored = restoreCanvasView(doc.canvases, width, height)
+    const restored = restoreBoardView(key, doc, width, height)
     const fallback = doc.canvases.at(-1)
     const bounds = fallback ? [fallback] : doc.layers.filter((layer) => layer.canvasId === null && !layer.hidden)
     const next = restored?.camera ?? (bounds.length ? fitCamera(bounds, width, height) : INITIAL_CAMERA)
-    const canvasId = restored?.id ?? fallback?.id
+    const canvasId = restored ? restored.canvasId : fallback?.id ?? null
+    lastViewCanvas.current = canvasId
     cameraRef.current = next
     setCamera(next)
-    setSelection(canvasId ? [canvasId] : [])
-  }, [applyDoc, clearPixelSelection, flushCanvasView, viewportSize])
+    setSelection(restored?.selection ?? (canvasId ? [canvasId] : []))
+    setTool(restored?.tool ?? 'select')
+  }, [applyDoc, clearPixelSelection, flushBoardView, viewportSize])
 
   const folder = useBoardFolder({ session: folderSession, ready: mediaReady, readDocument, onOpen: openFolderDocument })
-  const { save: saveFolder, openingRef } = folder
+  const { save: saveFolder, afterSave, openingRef } = folder
+  const activeViewCanvasId = selectedId ?? layers.find(({ id }) => id === selectedLayerId)?.canvasId
 
-  const activeCanvasId = selectedId ?? layers.find((layer) => layer.id === selectedLayerId)?.canvasId
-  const activeCanvas = canvases.find((canvas) => canvas.id === activeCanvasId)
-
-  useEffect(() => {
-    if (!activeCanvas || !fitted.current || camera !== cameraRef.current) return
-    const { width, height } = viewportSize()
-    const view = captureCanvasView(activeCanvas, camera, width, height)
-    if (pendingView.current?.id !== view.id) flushCanvasView()
-    pendingView.current = view
-    window.clearTimeout(viewTimer.current)
-    viewTimer.current = window.setTimeout(flushCanvasView, 200)
-  }, [activeCanvas, camera, flushCanvasView, viewportSize])
+  useLayoutEffect(() => {
+    if (camera === cameraRef.current) queueBoardView(camera)
+  }, [activeViewCanvasId, camera, canvases, queueBoardView, selection, tool])
 
   useEffect(() => {
     if (folderSession.current) return
@@ -382,9 +434,39 @@ export function App() {
     const layer = layersRef.current.find((item) => item.id === id)
     if (openingRef.current || gestureBefore.current || !layer || layer.hidden || layer.kind !== 'image' ||
       (layer.mediaId ?? layer.id) !== mediaId) return
-    const next = { ...layer, eraseStrokes: [...(layer.eraseStrokes ?? []), stroke] }
+    const next = { ...layer, maskDisabled: undefined, liquifyMesh: undefined, eraseStrokes: [...(layer.eraseStrokes ?? []), stroke] }
     commitDoc((doc) => ({ ...doc, layers: doc.layers.map((item) => item.id === id ? next : item) }))
   }, [commitDoc, openingRef])
+
+  const commitLiquify = useCallback(async (layer: LayerItem, raster: LiquifyRaster) => {
+    const session = folderSession.current
+    const current = () => !openingRef.current && folderSession.current === session &&
+      !gestureBefore.current && layersRef.current.includes(layer)
+    if (!current()) return
+    const mediaId = crypto.randomUUID()
+    pendingMediaIds.current.add(mediaId)
+    try {
+      const png = await encodePng(raster.context, strings.liquifyFailed, false)
+      if (!current()) return
+      const file = new File([png], 'liquify.png', { type: 'image/png' })
+      if (session) session.media.set(mediaId, file)
+      else await saveVideoBlob(mediaId, file)
+      if (!current()) return
+      const url = URL.createObjectURL(file)
+      setMediaUrls((urls) => ({ ...urls, [mediaId]: url }))
+      commitDoc((doc) => ({
+        ...doc,
+        layers: doc.layers.map((item) => item === layer
+          ? { ...layer, mediaId, eraseStrokes: undefined, pixelMaskId: undefined, maskDisabled: undefined, liquifyMesh: saveLiquifyMesh(raster) }
+          : item),
+      }))
+    } catch {
+      if (current()) setOperationNotice(strings.liquifyFailed)
+    } finally {
+      pendingMediaIds.current.delete(mediaId)
+      void pruneMedia()
+    }
+  }, [commitDoc, openingRef, pruneMedia])
 
   const closeLayerMenu = useCallback(() => setLayerMenu(null), [])
 
@@ -393,7 +475,7 @@ export function App() {
     if (!openingRef.current) setLayerMenu({ id, x: event.clientX, y: event.clientY })
   }
 
-  async function loadPixelSelection(id: string) {
+  async function loadPixelSelection(id: string, prompt?: Bounds) {
     if (openingRef.current || gestureBefore.current) return
     const layer = layersRef.current.find((item) => item.id === id)
     if (!layer) return
@@ -404,20 +486,46 @@ export function App() {
     pixelSelectionRef.current = null
     setPixelSelection(null)
     setLayerMenu(null)
-    setOperationNotice(null)
+    setOperationNotice(prompt ? strings.smartSelecting : null)
     setSelection([id])
     try {
-      const area = await selectLayerPixels(layer, parent, { mediaUrls, viewport: viewportRef.current })
+      const area = await selectLayerPixels(layer, parent, { mediaUrls, viewport: viewportRef.current, captureVideoFrame: Boolean(prompt) }, prompt)
       if (request !== selectionRequest.current || openingRef.current) return
+      if (prompt && (selectionRef.current.at(-1) !== id || !layersRef.current.includes(layer) ||
+        (parent && !canvasesRef.current.includes(parent)))) {
+        setOperationNotice(null)
+        return
+      }
       pixelSelectionRef.current = area ?? null
       setPixelSelection(area ?? null)
-      if (!area) setOperationNotice(strings.noLayerPixels)
+      setOperationNotice(area ? null : strings.noLayerPixels)
     } catch (error) {
       if (request === selectionRequest.current) {
         setOperationNotice(error instanceof Error ? error.message : strings.pixelSelectionFailed)
       }
     } finally {
       if (request === selectionRequest.current) selectingPixels.current = false
+    }
+  }
+
+  function smartSelect(bounds: Bounds, targetId?: string) {
+    if (openingRef.current) return
+    const frames = new Map(canvasesRef.current.map((canvas) => [canvas.id, canvas]))
+    const candidates = layersRef.current.filter((layer) => {
+      if (layer.hidden) return false
+      const parent = layer.canvasId === null ? undefined : frames.get(layer.canvasId)
+      const world = { ...layerFrame(layer), x: layer.x + (parent?.x ?? 0), y: layer.y + (parent?.y ?? 0) }
+      const visible = parent ? intersect(world, parent) : world
+      return visible && intersect(visible, bounds)
+    }).reverse()
+    const layer = candidates.find(({ id }) => id === selectedLayerIdRef.current)
+      ?? candidates.find(({ id }) => id === targetId)
+      ?? candidates.find(({ canvasId }) => canvasId === null)
+      ?? candidates[0]
+    if (layer) void loadPixelSelection(layer.id, bounds)
+    else {
+      clearPixelSelection()
+      setOperationNotice(strings.noLayerPixels)
     }
   }
 
@@ -449,7 +557,9 @@ export function App() {
       setMediaUrls((current) => ({ ...current, [maskId]: url }))
       commitDoc((doc) => ({
         ...doc,
-        layers: doc.layers.map((item) => item.id === layer.id ? { ...item, pixelMaskId: maskId } : item),
+        layers: doc.layers.map((item) => item.id === layer.id
+          ? { ...item, pixelMaskId: maskId, eraseStrokes: undefined, maskDisabled: undefined, liquifyMesh: undefined }
+          : item),
       }))
     } catch {
       if (folderSession.current === session) setOperationNotice(strings.pixelSelectionFailed)
@@ -469,7 +579,16 @@ export function App() {
     const doc = readDocument()
     const selected = doc.layers.filter((layer) => ids.has(layer.id))
     const top = selected.at(-1)
-    if (selected.length < 2 || !top) return
+    if (!top) return
+    const single = selected.length === 1
+    const maskless = { ...top, pixelMaskId: undefined, eraseStrokes: undefined, maskDisabled: undefined }
+    if (single) {
+      if (!top.pixelMaskId && !top.eraseStrokes?.length) return
+      if (top.maskDisabled) {
+        commitDoc((current) => ({ ...current, layers: current.layers.map((layer) => layer === top ? maskless : layer) }))
+        return
+      }
+    }
 
     const session = folderSession.current
     const canCommit = () => !openingRef.current && folderSession.current === session && !gestureBefore.current &&
@@ -478,10 +597,22 @@ export function App() {
     setOperationNotice(null)
     let mediaId: string | undefined
     try {
-      const { blob, ...frame } = await renderMergedLayers(selected, doc.canvases, { mediaUrls, viewport: viewportRef.current })
+      const id = crypto.randomUUID()
+      const source = { mediaUrls, viewport: viewportRef.current }
+      let blob: Blob
+      let merged: LayerItem
+      if (single) {
+        const media = await loadMedia(top, { ...source, captureVideoFrame: true })
+        const pixels = await layerPixels(top, media, source)
+        blob = await encodePng(pixels, strings.mergeLayersFailed)
+        merged = { ...maskless, kind: 'image', mediaId: id, liquifyMesh: undefined }
+      } else {
+        const { blob: png, ...frame } = await renderMergedLayers(selected, doc.canvases, source)
+        blob = png
+        merged = { ...frame, id, name: top.name, kind: 'image', blendMode: 'normal' }
+      }
       if (!canCommit()) return
 
-      const id = crypto.randomUUID()
       mediaId = id
       const file = new File([blob], 'merged.png', { type: 'image/png' })
       pendingMediaIds.current.add(id)
@@ -491,12 +622,11 @@ export function App() {
 
       const url = URL.createObjectURL(file)
       setMediaUrls((current) => ({ ...current, [id]: url }))
-      const merged: LayerItem = { ...frame, id, name: top.name, kind: 'image', blendMode: 'normal' }
       commitDoc((current) => ({
         ...current,
         layers: current.layers.flatMap((layer) => layer.id === top.id ? [merged] : ids.has(layer.id) ? [] : [layer]),
       }))
-      setSelection([id])
+      if (!single) setSelection([id])
     } catch (error) {
       if (canCommit()) setOperationNotice(error instanceof LayerRasterError ? error.message : strings.mergeLayersFailed)
     } finally {
@@ -511,7 +641,8 @@ export function App() {
   const onCamera = useCallback((next: Camera) => {
     cameraRef.current = next
     setCamera(next)
-  }, [])
+    queueBoardView(next)
+  }, [queueBoardView])
 
   const onLiveUpdate = useCallback((next: CanvasItem[]) => {
     canvasesRef.current = next
@@ -592,15 +723,15 @@ export function App() {
     restore(next)
   }, [restore])
 
-  const makeCanvas = useCallback((anchor?: CanvasItem): CanvasItem => {
+  const makeCanvas = useCallback((anchor?: CanvasItem, point?: { x: number; y: number }): CanvasItem => {
     const { width: viewWidth, height: viewHeight } = viewportSize()
     const currentCamera = cameraRef.current
     const width = DEFAULT_CANVAS_WIDTH
     const height = DEFAULT_CANVAS_HEIGHT
     const x = Math.round(
-      anchor ? anchor.x + anchor.width + 80 : currentCamera.x + viewWidth / 2 / currentCamera.zoom - width / 2,
+      anchor ? anchor.x + anchor.width + 80 : (point?.x ?? currentCamera.x + viewWidth / 2 / currentCamera.zoom) - width / 2,
     )
-    const y = Math.round(anchor ? anchor.y : currentCamera.y + viewHeight / 2 / currentCamera.zoom - height / 2)
+    const y = Math.round(anchor ? anchor.y : (point?.y ?? currentCamera.y + viewHeight / 2 / currentCamera.zoom) - height / 2)
     const occupied = [...canvasesRef.current, ...layersRef.current.filter((layer) => layer.canvasId === null && !layer.hidden)]
     const position = freeBoardPosition({ x, y, width, height }, occupied, 80)
     return newCanvas(canvasesRef.current, position.x, position.y)
@@ -625,7 +756,7 @@ export function App() {
     return layer ? layer.canvasId : selectedIdRef.current
   }, [])
 
-  const pasteLayer = useCallback(({ layer, boardPosition }: CopiedImage, anchor?: LayerItem) => {
+  const pasteLayer = useCallback(({ layer, boardPosition }: CopiedLayer, anchor?: LayerItem) => {
     const targetId = anchor ? anchor.canvasId : selectionRef.current.length ? targetCanvas() : layer.canvasId
     const canvas = canvasesRef.current.find((item) => item.id === targetId)
     const canvasId = canvas?.id ?? null
@@ -641,6 +772,56 @@ export function App() {
     setSelection([next.id])
   }, [commitDoc, targetCanvas])
 
+  const pasteObjects = useCallback((snapshot: CopiedObjects, anchor?: LayerItem) => {
+    if (!snapshot.canvases.length && snapshot.layers.length && selectionRef.current.length) {
+      const targetId = anchor ? anchor.canvasId : targetCanvas()
+      const canvas = canvasesRef.current.find(({ id }) => id === targetId)
+      const sharedOwner = snapshot.layers[0].canvasId
+      const sharedCanvas = sharedOwner !== null && snapshot.layers.every((layer) => layer.canvasId === sharedOwner)
+      const positions = snapshot.layers.map((layer) => {
+        if (canvas && sharedCanvas) return { x: layer.x, y: layer.y }
+        const source = snapshot.sourceCanvases.find(({ id }) => id === layer.canvasId)
+        return { x: layer.x + (source?.x ?? 0), y: layer.y + (source?.y ?? 0) }
+      })
+
+      let dx = 0
+      let dy = 0
+      if (canvas && (!sharedCanvas || canvas.id !== sharedOwner)) {
+        const left = Math.min(...positions.map(({ x }) => x))
+        const top = Math.min(...positions.map(({ y }) => y))
+        const width = Math.max(...positions.map(({ x }, index) => x + snapshot.layers[index].width)) - left
+        const height = Math.max(...positions.map(({ y }, index) => y + snapshot.layers[index].height)) - top
+        const place = (start: number, size: number, limit: number) => sharedCanvas && size <= limit
+          ? clamp(start, 0, limit - size)
+          : Math.round((limit - size) / 2)
+        dx = place(left, width, canvas.width) - left
+        dy = place(top, height, canvas.height) - top
+      }
+      const layers = snapshot.layers.map((layer, index) => ({
+        ...copyLayer(layer, canvas?.id ?? null),
+        x: positions[index].x + dx,
+        y: positions[index].y + dy,
+      }))
+      commitDoc((doc) => ({ ...doc, layers: insertLayersAbove(doc.layers, layers, anchor) }))
+      setSelection(layers.map(({ id }) => id))
+      return
+    }
+
+    const copies = new Map<string, CanvasItem>(snapshot.canvases.map((canvas) => [canvas.id, { ...canvas, id: crypto.randomUUID() }]))
+    const canvases = [...copies.values()]
+    const layers = snapshot.layers.map((layer) => {
+      const owner = layer.canvasId
+      const copy = owner === null ? undefined : copies.get(owner)
+      if (copy) return { ...copyLayer(layer, copy.id), variantStates: layer.variantStates }
+      if (owner === null || canvasesRef.current.some(({ id }) => id === owner)) return copyLayer(layer, owner)
+      const source = snapshot.sourceCanvases.find(({ id }) => id === owner)
+      return { ...copyLayer(layer, null), x: layer.x + (source?.x ?? 0), y: layer.y + (source?.y ?? 0) }
+    })
+    commitDoc((doc) => ({ canvases: [...doc.canvases, ...canvases], layers: [...doc.layers, ...layers] }))
+    const parents = new Set(canvases.map(({ id }) => id))
+    setSelection([...parents, ...layers.filter((layer) => !layer.canvasId || !parents.has(layer.canvasId)).map(({ id }) => id)])
+  }, [commitDoc, targetCanvas])
+
   const createCanvas = useCallback((name?: string) => {
     const canvasId = targetCanvas()
     const selected = canvasesRef.current.find((canvas) => canvas.id === canvasId)
@@ -651,6 +832,38 @@ export function App() {
     revealBounds(canvas)
     return canvas
   }, [commitDoc, makeCanvas, revealBounds, targetCanvas])
+
+  const drawCanvas = useCallback((start: { x: number; y: number }, bounds?: Bounds) => {
+    if (openingRef.current || gestureBefore.current) return
+    const canvas = bounds ? {
+      ...newCanvas(canvasesRef.current, Math.round(bounds.x), Math.round(bounds.y)),
+      width: Math.max(MIN_CANVAS, Math.round(bounds.width)),
+      height: Math.max(MIN_CANVAS, Math.round(bounds.height)),
+    } : makeCanvas(undefined, start)
+    commitDoc((doc) => ({ ...doc, canvases: [...doc.canvases, canvas] }))
+    clearPixelSelection()
+    setSelection([canvas.id])
+    setTool('select')
+    if (!bounds) revealBounds(canvas)
+  }, [clearPixelSelection, commitDoc, makeCanvas, openingRef, revealBounds])
+
+  const wrapLayerInCanvas = useCallback((id: string) => {
+    if (openingRef.current || gestureBefore.current) return
+    const layer = layersRef.current.find((item) => item.id === id)
+    if (!layer || layer.canvasId !== null || layer.hidden) return
+    const canvas = {
+      ...newCanvas(canvasesRef.current, layer.x, layer.y),
+      name: layer.name,
+      width: layer.width,
+      height: layer.height,
+    }
+    const child: LayerItem = { ...layer, canvasId: canvas.id, x: 0, y: 0, mediaFit: 'contain' }
+    commitDoc((doc) => ({
+      canvases: [...doc.canvases, canvas],
+      layers: doc.layers.map((item) => item.id === id ? child : item),
+    }))
+    setSelection([canvas.id])
+  }, [commitDoc, openingRef])
 
   const focusCanvas = useCallback(
     (id: string) => {
@@ -698,6 +911,20 @@ export function App() {
     setBlurPreview((current) => value === null ? (current?.id === id ? null : current) : { id, value })
   }, [])
 
+  const previewLayerOpacity = useCallback((id: string, percent: number | null) => {
+    setOpacityPreview((current) => percent === null ? (current?.id === id ? null : current) : { id, value: percent / 100 })
+  }, [])
+
+  const setLayerOpacity = useCallback((id: string, percent: number) => {
+    const opacity = clamp(percent / 100, 0, 1)
+    const current = layersRef.current.find((layer) => layer.id === id)
+    if (!current || (current.opacity ?? 1) === opacity) return
+    commitDoc((doc) => ({
+      ...doc,
+      layers: doc.layers.map((layer) => layer.id === id ? { ...layer, opacity: opacity === 1 ? undefined : opacity } : layer),
+    }))
+  }, [commitDoc])
+
   const setBlend = useCallback(
     (id: string, blendMode: BlendMode) => {
       const current = layersRef.current.find((layer) => layer.id === id)
@@ -725,6 +952,16 @@ export function App() {
     [commitDoc],
   )
 
+  const toggleLayerMask = useCallback((id: string) => {
+    if (openingRef.current || gestureBefore.current) return
+    const layer = layersRef.current.find((item) => item.id === id)
+    if (!layer || (!layer.pixelMaskId && !layer.eraseStrokes?.length)) return
+    commitDoc((doc) => ({
+      ...doc,
+      layers: doc.layers.map((item) => item.id === id ? { ...item, maskDisabled: !item.maskDisabled || undefined } : item),
+    }))
+  }, [commitDoc, openingRef])
+
   const reorderLayerAt = useCallback(
     (id: string, targetId: string, side: 'before' | 'after') => {
       if (id === targetId) return
@@ -732,11 +969,13 @@ export function App() {
       const layer = current.find((item) => item.id === id)
       if (!layer) return
       const siblings = current.filter((item) => item.canvasId === layer.canvasId)
-      const ordered = siblings.filter((item) => item.id !== id)
+      const selected = selectionRef.current.includes(id) ? new Set(selectionRef.current) : new Set([id])
+      const moving = siblings.filter((item) => selected.has(item.id))
+      const ordered = siblings.filter((item) => !selected.has(item.id))
       const target = ordered.findIndex((item) => item.id === targetId)
       if (target < 0) return
       // The tree is displayed front to back, reversing the document order.
-      ordered.splice(target + (side === 'before' ? 1 : 0), 0, layer)
+      ordered.splice(target + (side === 'before' ? 1 : 0), 0, ...moving)
       if (ordered.every((item, index) => item === siblings[index])) return
       let index = 0
       const next = current.map((item) => item.canvasId === layer.canvasId ? ordered[index++] : item)
@@ -745,20 +984,22 @@ export function App() {
     [commitDoc],
   )
 
-  const reorderLayer = useCallback(
-    (id: string, direction: 'up' | 'down') => {
-      const current = layersRef.current
-      const index = current.findIndex((layer) => layer.id === id)
-      if (index < 0) return
-      const step = direction === 'up' ? 1 : -1
-      for (let neighbor = index + step; neighbor >= 0 && neighbor < current.length; neighbor += step) {
-        if (current[neighbor].canvasId !== current[index].canvasId) continue
-        reorderLayerAt(id, current[neighbor].id, direction === 'up' ? 'before' : 'after')
-        return
+  const stepLayerOrder = useCallback((direction: number) => {
+    const current = layersRef.current
+    const selected = new Set(selectionRef.current)
+    const next = [...current]
+    const neighbors = new Map<string | null, number>()
+    for (let index = direction > 0 ? next.length - 1 : 0; index >= 0 && index < next.length; index -= direction) {
+      const layer = next[index]
+      const neighbor = neighbors.get(layer.canvasId)
+      if (neighbor !== undefined && selected.has(layer.id) && !selected.has(next[neighbor].id)) {
+        next[index] = next[neighbor]
+        next[neighbor] = layer
       }
-    },
-    [reorderLayerAt],
-  )
+      neighbors.set(layer.canvasId, index)
+    }
+    if (next.some((layer, index) => layer !== current[index])) commitDoc((doc) => ({ ...doc, layers: next }))
+  }, [commitDoc])
 
   const updateElement = useCallback(
     (id: string, patch: Partial<Pick<CanvasItem, 'name' | 'x' | 'y' | 'width' | 'height' | 'blur'>>) => {
@@ -826,8 +1067,9 @@ export function App() {
       }
       if (saved.length === 0) return
 
-      const anchor = placement?.kind === 'paste' && placement.layer
-        ? layersRef.current.find((layer) => layer.id === placement.layer?.id)
+      const framed = placement?.kind === 'frame' ? placement : undefined
+      const anchor = placement && 'layer' in placement && placement.layer
+        ? layersRef.current.find((layer) => layer.id === placement.layer?.id && (!framed || layer.canvasId === canvasId))
         : undefined
       const targetId = anchor ? anchor.canvasId : canvasId
       const list = canvasesRef.current
@@ -855,7 +1097,7 @@ export function App() {
       const y = localY ?? (anchor ? anchor.y + anchor.height / 2 : canvas
         ? canvas.height / 2 : camera.y + viewHeight / (2 * camera.zoom))
       const [first] = saved
-      let boxes = saved.length === 1 && anchor ? [layerFrame(anchor)]
+      let boxes = framed ? [framed.frame] : saved.length === 1 && anchor ? [layerFrame(anchor)]
         : saved.length === 1 && canvas ? [placeVideo(first.meta.width, first.meta.height, canvas.width, canvas.height, x, y)]
           : placeImages(saved.map(({ meta }) => meta), x, y, canvas)
       let pastedBounds: Bounds | undefined
@@ -879,9 +1121,10 @@ export function App() {
           id,
           canvasId: canvas?.id ?? null,
           kind,
-          name: bridge?.name ?? mediaLabel(file.name, kind === 'video' ? strings.video : strings.picture),
+          name: framed?.name ?? bridge?.name ?? mediaLabel(file.name, kind === 'video' ? strings.video : strings.picture),
           ...boxes[index],
           blendMode: 'normal',
+          mediaFit: framed ? 'contain' : undefined,
         }
       })
       setMediaUrls((current) => ({ ...current, ...urls }))
@@ -898,6 +1141,25 @@ export function App() {
     },
     [commitDoc, makeCanvas, openingRef, pruneMedia, revealBounds, viewportSize],
   )
+
+  const createEmptyLayer = useCallback(async () => {
+    if (openingRef.current || gestureBefore.current) return
+    const canvasId = targetCanvas()
+    const session = folderSession.current
+    const canvas = canvasesRef.current.find(({ id }) => id === canvasId)
+    const { width, height } = viewportSize()
+    const camera = cameraRef.current
+    const frame = canvas ? { x: 0, y: 0, width: canvas.width, height: canvas.height } : {
+      x: Math.round(camera.x + width / (2 * camera.zoom) - 128),
+      y: Math.round(camera.y + height / (2 * camera.zoom) - 128),
+      width: 256,
+      height: 256,
+    }
+    const png = await encodePng(surface(1, 1))
+    if (folderSession.current !== session) return
+    await addMedia(canvasId, [new File([png], 'empty.png', { type: 'image/png' })], undefined, undefined,
+      { kind: 'frame', frame, name: strings.emptyLayer })
+  }, [addMedia, openingRef, targetCanvas, viewportSize])
 
   async function executeBoardCommand(command: BoardCommand) {
     if (command.type === 'get_board') {
@@ -1002,7 +1264,9 @@ export function App() {
           throw new Error('The layer changed during replacement. Call get_board before retrying.')
         }
 
-        const replacement: LayerItem = { ...layer, kind: 'image', eraseStrokes: undefined, pixelMaskId: undefined, mediaId }
+        const replacement: LayerItem = {
+          ...layer, kind: 'image', eraseStrokes: undefined, pixelMaskId: undefined, maskDisabled: undefined, liquifyMesh: undefined, mediaId,
+        }
         const url = URL.createObjectURL(file)
         setMediaUrls((current) => ({ ...current, [mediaId]: url }))
         commitDoc((doc) => ({
@@ -1083,29 +1347,32 @@ export function App() {
         return
       }
 
-      if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.isComposing &&
-        (event.code === 'KeyE' || event.code === 'KeyV')) {
+      const nextTool = toolFromCode(event.code)
+      if (nextTool && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.isComposing) {
         event.preventDefault()
-        if (!gestureBefore.current) setTool(event.code === 'KeyE' ? 'eraser' : 'select')
+        if (!gestureBefore.current && !event.repeat) {
+          setTool((current) => nextTool === 'restore' && current === 'restore' ? 'eraser' : nextTool)
+        }
         return
       }
 
       if (event.code === 'BracketLeft' || event.code === 'BracketRight') {
         if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing || gestureBefore.current) return
         const direction = event.code === 'BracketLeft' ? -1 : 1
-        if (tool === 'eraser') {
+        if (isMaskBrush(tool) || tool === 'liquify') {
           event.preventDefault()
-          if (event.shiftKey) setEraserSoftness((value) => clamp(value - direction * 10, 0, 100))
-          else setEraserSize((value) => {
+          const setSoftness = tool === 'liquify' ? setLiquifySoftness : setEraserSoftness
+          const setSize = tool === 'liquify' ? setLiquifySize : setEraserSize
+          if (event.shiftKey) setSoftness((value) => clamp(value - direction * 10, 0, 100))
+          else setSize((value) => {
             const step = Math.max(1, Math.round(value * 0.15))
             return clamp(value + direction * step, MIN_ERASER_SIZE, MAX_ERASER_SIZE)
           })
           return
         }
-        const id = selectedLayerIdRef.current
-        if (!id || selectionRef.current.length > 1 || event.shiftKey) return
+        if (!selectionRef.current.length || event.shiftKey) return
         event.preventDefault()
-        if (!event.repeat) reorderLayer(id, direction < 0 ? 'down' : 'up')
+        if (!event.repeat) stepLayerOrder(direction)
         return
       }
 
@@ -1131,6 +1398,7 @@ export function App() {
         return
       }
       if (event.key === 'Escape') {
+        if (tool === 'smart-select' && (selectingPixels.current || pixelSelectionRef.current)) clearPixelSelection()
         api.clearSelection()
         return
       }
@@ -1151,22 +1419,76 @@ export function App() {
 
     const onBlur = () => setSpacePressed(false)
 
-    const onCopy = (event: ClipboardEvent) => {
+    const copyOrCut = (event: ClipboardEvent) => {
       if (event.defaultPrevented || openingRef.current || gestureBefore.current || isTyping(event) ||
-        !event.clipboardData || selectionRef.current.length !== 1) return
-      const layer = layersRef.current.find((item) => item.id === selectedLayerIdRef.current)
-      if (!layer || layer.kind !== 'image' || !mediaUrls[layer.mediaId ?? layer.id]) return
-      const canvas = canvasesRef.current.find((item) => item.id === layer.canvasId)
+        !event.clipboardData || selectingPixels.current || deletingPixels.current) return
+      const ids = new Set(selectionRef.current)
+      if (!ids.size) return
+      const doc = readDocument()
+      const layer = ids.size === 1 ? doc.layers.find((item) => ids.has(item.id)) : undefined
+      const canvas = doc.canvases.find((item) => item.id === layer?.canvasId)
+      const area = pixelSelectionRef.current
+      const cut = event.type === 'cut'
       const token = crypto.randomUUID()
-      const previous = copiedImage.current
-      copiedImage.current = {
-        token,
-        layer: structuredClone(layer),
-        boardPosition: { x: layer.x + (canvas?.x ?? 0), y: layer.y + (canvas?.y ?? 0) },
+      const source = { mediaUrls, viewport: viewportRef.current, captureVideoFrame: true }
+      const previous = clipboardContent.current
+      const session = folderSession.current
+      let png: Promise<Blob | undefined> | undefined
+      let path: Promise<string> | undefined
+
+      if (area) {
+        if (!layer) return
+        const image = copySelectedPixels(area, layer, canvas, source).then(async (result) => {
+          if (cut && result && !openingRef.current && folderSession.current === session && clipboardContent.current?.token === token &&
+            layersRef.current.includes(layer) && (!canvas || canvasesRef.current.includes(canvas)) &&
+            selectionRef.current.length === 1 && selectionRef.current[0] === layer.id) {
+            await deletePixels(area)
+          }
+          return result
+        }).catch(() => {
+          if (clipboardContent.current?.token === token) setOperationNotice(strings.pixelSelectionFailed)
+          return undefined
+        })
+        clipboardContent.current = { kind: 'pixels', token, image, canvasId: layer.canvasId, name: layer.name }
+        png = image.then((result) => result?.png)
+      } else if (layer) {
+        clipboardContent.current = {
+          kind: 'layer',
+          token,
+          layer: structuredClone(layer),
+          boardPosition: { x: layer.x + (canvas?.x ?? 0), y: layer.y + (canvas?.y ?? 0) },
+        }
+        const project = session?.project
+        const currentPath = project?.layerFilePath(layer)
+        if (currentPath) event.clipboardData.setData('text/plain', currentPath)
+        if (project) path = afterSave().then(() => project.layerFilePath(layer) ?? currentPath ?? '')
+        png = renderPng(layer, doc, source).catch(() => undefined)
+      } else {
+        const canvases = doc.canvases.filter(({ id }) => ids.has(id))
+        const layers = doc.layers.filter(({ id, canvasId }) => ids.has(id) || (canvasId !== null && ids.has(canvasId)))
+        if (!canvases.length && !layers.length) return
+        clipboardContent.current = { kind: 'objects', token, canvases, layers, sourceCanvases: doc.canvases }
+        if (ids.size === 1 && canvases.length === 1) png = renderPng(canvases[0], doc, source).catch(() => undefined)
       }
+
       event.clipboardData.setData(LAYER_CLIPBOARD_TYPE, token)
+      if (!png) event.clipboardData.setData('text/html', `<span ${LAYER_CLIPBOARD_ATTRIBUTE}="${token}"></span>`)
       event.preventDefault()
+      if (cut && !area) api.removeSelected()
       if (previous) void pruneMedia()
+      if (!png || typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) return
+
+      const html = (path ?? Promise.resolve('')).then((value) => {
+        const escaped = value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        return new Blob([`<span ${LAYER_CLIPBOARD_ATTRIBUTE}="${token}">${escaped}</span>`], { type: 'text/html' })
+      })
+      const image = png.then((blob) => {
+        if (!blob || clipboardContent.current?.token !== token) throw new DOMException('', 'AbortError')
+        return blob
+      })
+      const formats: Record<string, Promise<Blob>> = { 'image/png': image, 'text/html': html }
+      if (path) formats['text/plain'] = path.then((value) => new Blob([value], { type: 'text/plain' }))
+      void navigator.clipboard.write([new ClipboardItem(formats)]).catch(() => undefined)
     }
 
     const onPaste = (event: ClipboardEvent) => {
@@ -1174,10 +1496,27 @@ export function App() {
       const anchor = selectionRef.current.length === 1
         ? layersRef.current.find((layer) => layer.id === selectedLayerIdRef.current)
         : undefined
-      const snapshot = copiedImage.current
-      if (snapshot && event.clipboardData.getData(LAYER_CLIPBOARD_TYPE) === snapshot.token) {
+      const snapshot = clipboardContent.current
+      if (snapshot && (event.clipboardData.getData(LAYER_CLIPBOARD_TYPE) === snapshot.token ||
+        event.clipboardData.getData('text/html').includes(`${LAYER_CLIPBOARD_ATTRIBUTE}="${snapshot.token}"`))) {
         event.preventDefault()
-        pasteLayer(snapshot, anchor)
+        if (snapshot.kind === 'layer') pasteLayer(snapshot, anchor)
+        else if (snapshot.kind === 'objects') pasteObjects(snapshot, anchor)
+        else {
+          const session = folderSession.current
+          const targetId = anchor ? anchor.canvasId : selectionRef.current.length ? targetCanvas() : snapshot.canvasId
+          const canvas = canvasesRef.current.find(({ id }) => id === targetId)
+          void snapshot.image.then(async (result) => {
+            if (!result || session !== folderSession.current || openingRef.current) return
+            const { png, bounds } = result
+            const frame = canvas && canvas.id !== snapshot.canvasId
+              ? { ...bounds, x: (canvas.width - bounds.width) / 2, y: (canvas.height - bounds.height) / 2 }
+              : { ...bounds, x: bounds.x - (canvas?.x ?? 0), y: bounds.y - (canvas?.y ?? 0) }
+            const created = await addMedia(canvas?.id ?? null, [new File([png], 'selection.png', { type: 'image/png' })],
+              undefined, undefined, { kind: 'frame', frame, name: snapshot.name, layer: anchor })
+            if (created) clearPixelSelection()
+          })
+        }
         return
       }
       const images = transferFiles(event.clipboardData).filter(isImageFile)
@@ -1193,7 +1532,8 @@ export function App() {
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('keyup', onKeyUp)
     window.addEventListener('blur', onBlur)
-    window.addEventListener('copy', onCopy)
+    window.addEventListener('copy', copyOrCut)
+    window.addEventListener('cut', copyOrCut)
     window.addEventListener('paste', onPaste)
     window.addEventListener('dragover', preventFileNavigation)
     window.addEventListener('drop', preventFileNavigation)
@@ -1201,12 +1541,13 @@ export function App() {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', onBlur)
-      window.removeEventListener('copy', onCopy)
+      window.removeEventListener('copy', copyOrCut)
+      window.removeEventListener('cut', copyOrCut)
       window.removeEventListener('paste', onPaste)
       window.removeEventListener('dragover', preventFileNavigation)
       window.removeEventListener('drop', preventFileNavigation)
     }
-  }, [addMedia, clearPixelSelection, deletePixels, fit, mediaUrls, mergeSelectedLayers, nudgeSelection, openingRef, pasteLayer, pruneMedia, redo, removeSelected, reorderLayer, targetCanvas, tool, undo, zoomReset])
+  }, [addMedia, afterSave, clearPixelSelection, deletePixels, fit, mediaUrls, mergeSelectedLayers, nudgeSelection, openingRef, pasteLayer, pasteObjects, pruneMedia, readDocument, redo, removeSelected, stepLayerOrder, targetCanvas, tool, undo, zoomReset])
 
   const selectedItem = layers.find((layer) => layer.id === selectedLayerId) ??
     canvases.find((canvas) => canvas.id === selectedId)
@@ -1229,9 +1570,8 @@ export function App() {
         canvases={canvases}
         layers={layers}
         selection={selection}
-        selectedLayerId={selectedLayerId}
         editing={editing}
-        onCreate={() => createCanvas()}
+        onCreateLayer={createEmptyLayer}
         onFocus={focusCanvas}
         onRenameStart={(id) => setEditing({ id, where: 'sidebar' })}
         onRename={rename}
@@ -1239,6 +1579,9 @@ export function App() {
         onSelectionChange={setSelection}
         onLayerContextMenu={showLayerMenu}
         onLayerVisibility={setLayerVisibility}
+        onToggleLayerMask={toggleLayerMask}
+        onLayerOpacity={setLayerOpacity}
+        onPreviewLayerOpacity={previewLayerOpacity}
         onReorderLayer={reorderLayerAt}
       />
       <Board
@@ -1258,11 +1601,24 @@ export function App() {
         selectedLayerId={selectedLayerId}
         blendPreview={blendPreview}
         blurPreview={blurPreview}
+        opacityPreview={opacityPreview}
         editing={editing}
         spacePressed={spacePressed}
-        tools={{ tool, size: eraserSize, softness: eraserSoftness, onTool: setTool,
-          onSize: setEraserSize, onSoftness: setEraserSoftness }}
+        tools={{
+          tool, onTool: setTool,
+          size: tool === 'liquify' ? liquifySize : eraserSize,
+          softness: tool === 'liquify' ? liquifySoftness : eraserSoftness,
+          opacity: brushOpacity,
+          onSize: tool === 'liquify' ? setLiquifySize : setEraserSize,
+          onSoftness: tool === 'liquify' ? setLiquifySoftness : setEraserSoftness,
+          onOpacity: setBrushOpacity,
+          liquifyNearest,
+          onLiquifyNearest: setLiquifyNearest,
+        }}
         onEraseStroke={erasePixels}
+        onLiquify={commitLiquify}
+        onSmartSelect={smartSelect}
+        onDrawCanvas={drawCanvas}
         onSelectionChange={setSelection}
         onCamera={onCamera}
         onLiveUpdate={onLiveUpdate}
@@ -1271,6 +1627,7 @@ export function App() {
         onGestureEnd={onGestureEnd}
         onGestureCancel={onGestureCancel}
         onDuplicateElement={duplicateElement}
+        onWrapLayer={wrapLayerInCanvas}
         onResizeElement={resizeElement}
         onRenameStart={(id) => setEditing({ id, where: 'canvas' })}
         onRename={rename}

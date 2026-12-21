@@ -9,13 +9,14 @@ type Props = {
   maximum: number
   minimum?: number
   unit?: 'px' | '%'
+  step?: number
   onPreview?: (value: number | null) => void
   onCommit: (value: number) => void
 }
 
 type Drag = { pointerId: number; lastX: number; value: number }
 
-export function ScrubSlider({ label, value, maximum, minimum = 0, unit = 'px', onPreview, onCommit }: Props) {
+export function ScrubSlider({ label, value, maximum, minimum = 0, unit = 'px', step, onPreview, onCommit }: Props) {
   const [draft, setDraft] = useState<number | null>(null)
   const [editing, setEditing] = useState(false)
   const drag = useRef<Drag | null>(null)
@@ -24,6 +25,7 @@ export function ScrubSlider({ label, value, maximum, minimum = 0, unit = 'px', o
   preview.current = onPreview
   const displayed = draft ?? value
   const formatted = formatPixels(displayed) + (unit === '%' ? '%' : ' px')
+  const snap = (next: number) => step ? clamp(minimum + Math.round((next - minimum) / step) * step, minimum, maximum) : next
 
   useEffect(() => {
     if (editing) editor.current?.querySelector('input')?.focus()
@@ -48,8 +50,8 @@ export function ScrubSlider({ label, value, maximum, minimum = 0, unit = 'px', o
     current.lastX = event.clientX
     if (current.value === next) return
     current.value = next
-    setDraft(next)
-    onPreview?.(next)
+    setDraft(snap(next))
+    onPreview?.(snap(next))
   }
 
   function finish(cancelled: boolean) {
@@ -58,7 +60,8 @@ export function ScrubSlider({ label, value, maximum, minimum = 0, unit = 'px', o
     drag.current = null
     setDraft(null)
     onPreview?.(null)
-    if (!cancelled && current.value !== value) onCommit(current.value)
+    const next = snap(current.value)
+    if (!cancelled && next !== value) onCommit(next)
   }
 
   if (editing) {
@@ -69,7 +72,7 @@ export function ScrubSlider({ label, value, maximum, minimum = 0, unit = 'px', o
           value={value}
           className="property-input"
           min={minimum}
-          onCommit={(next) => onCommit(Math.min(next, maximum))}
+          onCommit={(next) => onCommit(snap(Math.min(next, maximum)))}
         />
       </div>
     )
@@ -83,7 +86,7 @@ export function ScrubSlider({ label, value, maximum, minimum = 0, unit = 'px', o
         type="range"
         min={minimum}
         max={maximum}
-        step={0.1}
+        step={step ?? 0.1}
         value={displayed}
         aria-label={unit === '%' ? label : `${label}, ${strings.pixels}`}
         aria-valuetext={formatted}

@@ -5,11 +5,19 @@ export function canvasVariantChoices(canvas: CanvasItem) {
   return [{ id: undefined, name: canvas.defaultVariantName ?? strings.defaultVariant }, ...(canvas.variants ?? [])]
 }
 
-function layerState({ x, y, width, height, hidden }: LayerItem): LayerVariantState {
-  return { x, y, width, height, hidden: Boolean(hidden) }
+function layerState({ x, y, width, height, hidden, mediaCrop }: LayerItem): LayerVariantState {
+  return { x, y, width, height, hidden: Boolean(hidden), mediaCrop: mediaCrop ?? null }
 }
 
-const stateKeys = ['x', 'y', 'width', 'height', 'hidden'] as const
+const stateKeys = ['x', 'y', 'width', 'height', 'hidden', 'mediaCrop'] as const
+
+function sameStateValue(a: LayerVariantState, b: LayerVariantState, key: typeof stateKeys[number]) {
+  if (key !== 'mediaCrop') return a[key] === b[key]
+  const first = a.mediaCrop
+  const second = b.mediaCrop
+  if (!first || !second) return !first && !second
+  return first.x === second.x && first.y === second.y && first.width === second.width && first.height === second.height
+}
 
 // Keep the layer's regular geometry in sync with what is displayed and edited by the board.
 export function recordVariantEdits(before: BoardDocument, after: BoardDocument): BoardDocument {
@@ -32,15 +40,15 @@ export function recordVariantEdits(before: BoardDocument, after: BoardDocument):
 
     const oldState = layerState(original)
     const state = layerState(layer)
-    if (stateKeys.every((key) => oldState[key] === state[key])) return layer
+    if (stateKeys.every((key) => sameStateValue(oldState, state, key))) return layer
     recorded = true
     const overrides = new Map(Object.entries(original.variantStates?.overrides ?? {}))
     const base = active ? original.variantStates?.base ?? oldState : state
     if (active) {
       const difference = { ...overrides.get(active) }
       for (const key of stateKeys) {
-        if (oldState[key] === state[key]) continue
-        if (base[key] === state[key]) delete difference[key]
+        if (sameStateValue(oldState, state, key)) continue
+        if (sameStateValue(base, state, key)) delete difference[key]
         else Object.assign(difference, { [key]: state[key] })
       }
       if (Object.keys(difference).length) overrides.set(active, difference)
@@ -56,8 +64,8 @@ export function switchCanvasVariant(layers: LayerItem[], canvasId: string, varia
     if (layer.canvasId !== canvasId || !layer.variantStates) return layer
     const override = variantId && Object.hasOwn(layer.variantStates.overrides, variantId)
       ? layer.variantStates.overrides[variantId] : undefined
-    const { hidden, ...bounds } = { ...layer.variantStates.base, ...override }
-    return { ...layer, ...bounds, hidden: hidden || undefined }
+    const { hidden, mediaCrop, ...bounds } = { ...layer.variantStates.base, ...override }
+    return { ...layer, ...bounds, hidden: hidden || undefined, mediaCrop: mediaCrop ?? undefined }
   })
 }
 

@@ -1,13 +1,15 @@
 import { strings } from '../i18n'
-import { useId, useRef, useState, type MouseEvent } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
 import type { EraseStroke } from '../eraser'
 import { ImageEraseMask } from './ImageEraseMask'
-import type { layerScreenBox } from '../geometry'
+import { VideoPlaybackButton } from './VideoPlaybackButton'
+import { uncroppedMediaBox, type layerScreenBox } from '../geometry'
 import type { BlendMode, LayerItem } from '../types'
 
 type LayerNodeProps = {
   layer: LayerItem
   blendMode: BlendMode
+  opacity: number
   src: string | undefined
   ready: boolean
   box: ReturnType<typeof layerScreenBox>
@@ -16,26 +18,37 @@ type LayerNodeProps = {
   blur: number
   eraseDraft?: EraseStroke
   pixelMaskSrc?: string
+  liquifyPreview?: HTMLCanvasElement
 }
 
-export function LayerNode({ layer, blendMode, src, ready, box, selected, flush, blur, eraseDraft, pixelMaskSrc }: LayerNodeProps) {
+export function LayerNode({ layer, blendMode, opacity, src, ready, box, selected, flush, blur, eraseDraft, pixelMaskSrc, liquifyPreview }: LayerNodeProps) {
   const mediaRef = useRef<HTMLVideoElement>(null)
   const [playing, setPlaying] = useState(false)
+  const standalone = layer.canvasId === null
+  useLayoutEffect(() => {
+    if (standalone && layer.hidden) mediaRef.current?.pause()
+  }, [standalone, layer.hidden])
   const maskId = useId()
   const [imageSize, setImageSize] = useState<{ src: string; width: number; height: number }>()
+  const maskEnabled = !layer.maskDisabled || Boolean(eraseDraft)
   const hasMask = layer.kind === 'image' && imageSize && imageSize.src === src &&
-    (layer.eraseStrokes?.length || eraseDraft)
-  const masks = []
-  if (hasMask) masks.push(`url("#${maskId}")`)
-  if (pixelMaskSrc) masks.push(`url("${pixelMaskSrc}")`)
+    maskEnabled && (layer.eraseStrokes?.length || eraseDraft)
+  const crop = layer.mediaCrop
+  const content = crop && uncroppedMediaBox({ x: 0, y: 0, width: box.width, height: box.height }, crop)
+  const placement = content ? {
+    position: 'absolute' as const, left: content.x, top: content.y, width: content.width, height: content.height,
+  } : undefined
+  const cover = flush && !crop
   const mediaStyle = {
+    ...placement,
+    objectFit: cover ? 'cover' as const : 'contain' as const,
     mixBlendMode: blendMode,
+    opacity,
     filter: blur ? `blur(${blur}px)` : undefined,
-    maskImage: masks.length ? masks.join(', ') : undefined,
-    maskSize: flush ? 'cover' : 'contain',
+    maskImage: hasMask ? `url("#${maskId}")` : maskEnabled && pixelMaskSrc ? `url("${pixelMaskSrc}")` : undefined,
+    maskSize: cover ? 'cover' : 'contain',
     maskPosition: 'center',
     maskRepeat: 'no-repeat',
-    maskComposite: 'intersect',
   }
   function togglePlay(event: MouseEvent<HTMLButtonElement>) {
     event.stopPropagation()
@@ -47,10 +60,11 @@ export function LayerNode({ layer, blendMode, src, ready, box, selected, flush, 
 
   return (
     <div
-      className={['layer-item', selected && 'is-selected', flush && 'is-flush', blur > 0 && 'has-blur'].filter(Boolean).join(' ')}
+      className={['layer-item', selected && 'is-selected', flush && 'is-flush', crop && 'is-cropped', blur > 0 && 'has-blur'].filter(Boolean).join(' ')}
       data-testid="layer"
       data-layer-id={layer.id}
       data-kind={layer.kind}
+      hidden={layer.hidden}
       style={box}
       onDragStart={(event) => event.preventDefault()}
     >
@@ -61,6 +75,7 @@ export function LayerNode({ layer, blendMode, src, ready, box, selected, flush, 
             className="layer-media"
             src={src}
             playsInline
+            muted={Boolean(layer.hidden)}
             preload="metadata"
             style={mediaStyle}
             onPlay={() => setPlaying(true)}
@@ -73,7 +88,7 @@ export function LayerNode({ layer, blendMode, src, ready, box, selected, flush, 
             src={src}
             alt={layer.name}
             draggable={false}
-            style={mediaStyle}
+            style={liquifyPreview ? { ...mediaStyle, visibility: 'hidden' } : mediaStyle}
             onLoad={(event) => {
               const { naturalWidth, naturalHeight } = event.currentTarget
               setImageSize({ src, width: naturalWidth, height: naturalHeight })
@@ -83,38 +98,19 @@ export function LayerNode({ layer, blendMode, src, ready, box, selected, flush, 
       ) : (
         <div className="layer-fallback">{ready ? strings.missingFile : strings.loading}</div>
       )}
+      {liquifyPreview && (
+        <div className="liquify-preview" style={{ ...placement, mixBlendMode: blendMode, filter: mediaStyle.filter, opacity }}
+          ref={(host) => { if (host && liquifyPreview.parentElement !== host) host.append(liquifyPreview) }} />
+      )}
       {hasMask && (
         <ImageEraseMask id={maskId} width={imageSize.width} height={imageSize.height}
-          displayWidth={box.width} displayHeight={box.height} flush={flush} strokes={layer.eraseStrokes} draft={eraseDraft} />
+          displayWidth={content?.width ?? box.width} displayHeight={content?.height ?? box.height} flush={cover}
+          strokes={layer.eraseStrokes} draft={eraseDraft} bitmap={pixelMaskSrc} />
       )}
       {pixelMaskSrc && <img className="layer-pixel-mask" src={pixelMaskSrc} alt="" hidden />}
-      {src && layer.kind === 'video' && (
-        <button
-          type="button"
-          className={playing ? 'video-toggle is-playing' : 'video-toggle'}
-          aria-label={playing ? strings.pause : strings.play}
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={togglePlay}
-        >
-          {playing ? <PauseIcon /> : <PlayIcon />}
-        </button>
+      {src && layer.kind === 'video' && standalone && (
+        <VideoPlaybackButton className="standalone-playback" playing={playing} onClick={togglePlay} />
       )}
     </div>
-  )
-}
-
-function PlayIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
-      <path d="M6.5 4.2v9.6L14 9 6.5 4.2Z" fill="currentColor" />
-    </svg>
-  )
-}
-
-function PauseIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
-      <path d="M5.5 4h2.2v10H5.5V4Zm4.8 0H12.5v10h-2.2V4Z" fill="currentColor" />
-    </svg>
   )
 }

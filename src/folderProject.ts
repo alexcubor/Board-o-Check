@@ -21,6 +21,7 @@ type MediaEntry = {
 type Scene = BoardDocument & {
   format: typeof format
   version: 1
+  boardId?: string
   revision: string
   folders: Record<string, string>
   files: MediaEntry[]
@@ -74,13 +75,17 @@ function readScene(text: string): Scene {
   ) throw new Error(strings.folderTree)
 
   const folders = Object.fromEntries(value.canvases.map(({ id }) => [id, value.folders![id]]))
-  return { ...value, format, folders, canvases: canvases as BoardDocument['canvases'], layers: layers as LayerItem[] } as Scene
+  const boardId = typeof value.boardId === 'string' ? value.boardId : undefined
+  return { ...value, format, boardId, folders, canvases: canvases as BoardDocument['canvases'], layers: layers as LayerItem[] } as Scene
+}
+
+function assetFolderParts(scene: Scene, canvasId: string | null) {
+  return canvasId === null ? [BOARD] : [CANVASES, scene.folders[canvasId]]
 }
 
 async function assetFolder(folder: FolderDirectory, scene: Scene, canvasId: string | null, create = false) {
-  if (canvasId === null) return folder.getDirectoryHandle(BOARD, { create })
-  const canvases = await folder.getDirectoryHandle(CANVASES, { create })
-  return canvases.getDirectoryHandle(scene.folders[canvasId], { create })
+  for (const part of assetFolderParts(scene, canvasId)) folder = await folder.getDirectoryHandle(part, { create })
+  return folder
 }
 
 function filename(blob: Blob, label: string) {
@@ -117,6 +122,20 @@ export class FolderProject {
 
   constructor(readonly folder: BoardDirectory) {}
 
+  get viewKey() {
+    const scene = this.scene
+    const id = this.folder.path || (scene?.boardId ?? scene?.canvases[0]?.id ?? scene?.layers[0]?.id ?? '')
+    return JSON.stringify(['folder', this.folder.name, id])
+  }
+
+  layerFilePath(layer: LayerItem) {
+    const scene = this.scene
+    const file = scene?.files.find((entry) => entry.id === (layer.mediaId ?? layer.id) && entry.canvasId === layer.canvasId)
+    if (!scene || !file) return undefined
+    const root = (this.folder.path ?? this.folder.name).replace(/\/$/, '')
+    return [root, ...assetFolderParts(scene, file.canvasId), file.name].join('/')
+  }
+
   async open() {
     this.text = await sceneText(this.folder)
     if (this.text === null) return null
@@ -152,7 +171,9 @@ export class FolderProject {
     const currentText = await sceneText(this.folder)
     if (currentText !== this.text) throw new Error(strings.folderChanged)
     const previous = this.scene
-    const next: Scene = { format, version: 1, revision: crypto.randomUUID(), ...doc, folders: {}, files: [] }
+    const boardId = previous?.boardId ?? previous?.canvases[0]?.id ?? previous?.layers[0]?.id
+      ?? (previous ? '' : crypto.randomUUID())
+    const next: Scene = { format, version: 1, boardId, revision: crypto.randomUUID(), ...doc, folders: {}, files: [] }
     const names = new Set<string>()
     for (const canvas of doc.canvases) {
       const base = (cleanName(canvas.name) || 'Холст') + ' — ' + (cleanName(canvas.id).slice(0, 8) || 'холст')

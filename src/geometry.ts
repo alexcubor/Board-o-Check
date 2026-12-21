@@ -1,5 +1,5 @@
 import { strings } from './i18n'
-import type { Camera, CanvasItem, Handle } from './types'
+import type { Camera, CanvasItem, Handle, LayerItem, MediaCrop } from './types'
 
 export const MIN_ZOOM = 0.05
 export const MAX_ZOOM = 8
@@ -45,7 +45,43 @@ export function fitLayerMedia(box: Bounds, sourceWidth: number, sourceHeight: nu
   return { x: box.x + (box.width - width) / 2, y: box.y + (box.height - height) / 2, width, height, scale }
 }
 
-export function touchesCanvasEdge(layer: Bounds, canvas: Bounds) {
+export function uncroppedMediaBox(box: Bounds, crop: MediaCrop): Bounds {
+  const width = box.width / crop.width
+  const height = box.height / crop.height
+  return { x: box.x - crop.x * width, y: box.y - crop.y * height, width, height }
+}
+
+export function fitLayerContent(box: Bounds, width: number, height: number, cover: boolean, crop?: MediaCrop) {
+  return fitLayerMedia(crop ? uncroppedMediaBox(box, crop) : box, width, height, cover && !crop)
+}
+
+export function cropLayerBounds(
+  origin: Bounds, media: Bounds, handle: Handle, dx: number, dy: number, snapDistance: number,
+) {
+  const direction = resizeDirections(handle)
+  const cropAxis = (start: number, size: number, mediaStart: number, mediaSize: number, edge: number, delta: number) => {
+    if (!edge || !delta) return [start, size]
+    const end = start + size
+    const mediaEdge = edge < 0 ? mediaStart : mediaStart + mediaSize
+    const proposed = (edge < 0 ? start : end) + delta
+    const snapped = delta * edge > 0 && Math.abs(proposed - mediaEdge) <= snapDistance ? mediaEdge : proposed
+    const minimum = Math.min(1, size, mediaSize)
+    if (edge < 0) {
+      const left = clamp(snapped, Math.min(start, mediaStart), end - minimum)
+      return [left, end - left]
+    }
+    const right = clamp(snapped, start + minimum, Math.max(end, mediaEdge))
+    return [start, right - start]
+  }
+  const [x, width] = cropAxis(origin.x, origin.width, media.x, media.width, direction.x, dx)
+  const [y, height] = cropAxis(origin.y, origin.height, media.y, media.height, direction.y, dy)
+  const crop = { x: (x - media.x) / media.width, y: (y - media.y) / media.height, width: width / media.width, height: height / media.height }
+  const full = Math.max(Math.abs(crop.x), Math.abs(crop.y), Math.abs(crop.width - 1), Math.abs(crop.height - 1)) < 0.000001
+  return { x, y, width, height, mediaCrop: full ? undefined : crop }
+}
+
+export function layerUsesCoverFit(layer: Bounds & Pick<LayerItem, 'mediaFit'>, canvas: Bounds) {
+  if (layer.mediaFit === 'contain') return false
   const tolerance = 0.000001
   return Math.abs(layer.x) < tolerance ||
     Math.abs(layer.y) < tolerance ||

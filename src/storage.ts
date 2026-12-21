@@ -1,5 +1,5 @@
 import { readEraseStrokes } from './eraser'
-import { isBlendMode, type BlendMode, type CanvasItem, type CanvasVariant, type LayerItem, type LayerVariants, type LayerVariantState } from './types'
+import { isBlendMode, type BlendMode, type CanvasItem, type CanvasVariant, type LayerItem, type LayerVariants, type LayerVariantState, type MediaCrop } from './types'
 
 const STORAGE_KEY = 'board:canvases'
 const LAYER_KEY = 'board:layers'
@@ -51,6 +51,12 @@ export function readCanvas(value: unknown): CanvasItem | null {
   }
 }
 
+function readMediaCrop(value: unknown): MediaCrop | undefined {
+  if (!value || typeof value !== 'object') return
+  const { x, y, width, height } = value as MediaCrop
+  if ([x, y, width, height].every(Number.isFinite) && width > 0 && height > 0) return { x, y, width, height }
+}
+
 function readVariantState(value: unknown): Partial<LayerVariantState> {
   if (!value || typeof value !== 'object') return {}
   const state = value as Partial<LayerVariantState>
@@ -61,20 +67,25 @@ function readVariantState(value: unknown): Partial<LayerVariantState> {
       ((key !== 'width' && key !== 'height') || number > 0)) result[key] = number
   }
   if (typeof state.hidden === 'boolean') result.hidden = state.hidden
+  if (state.mediaCrop === null) result.mediaCrop = null
+  else {
+    const crop = readMediaCrop(state.mediaCrop)
+    if (crop) result.mediaCrop = crop
+  }
   return result
 }
 
 function readLayerVariants(value: unknown): LayerVariants | undefined {
   if (!value || typeof value !== 'object') return
   const { base, overrides } = value as Partial<LayerVariants>
-  const { x, y, width, height, hidden } = readVariantState(base)
+  const { x, y, width, height, hidden, mediaCrop } = readVariantState(base)
   if (x === undefined || y === undefined || width === undefined || height === undefined || hidden === undefined ||
     !overrides || typeof overrides !== 'object' || Array.isArray(overrides)) return
   const entries = Object.entries(overrides).flatMap(([id, value]) => {
     const state = readVariantState(value)
     return Object.keys(state).length ? [[id, state] as const] : []
   })
-  if (entries.length) return { base: { x, y, width, height, hidden }, overrides: Object.fromEntries(entries) }
+  if (entries.length) return { base: { x, y, width, height, hidden, mediaCrop }, overrides: Object.fromEntries(entries) }
 }
 
 export function loadCanvases(): CanvasItem[] {
@@ -91,6 +102,23 @@ export function loadCanvases(): CanvasItem[] {
 
 export function saveCanvases(canvases: CanvasItem[]) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(canvases))
+}
+
+function readLiquifyMesh(value: unknown): LayerItem['liquifyMesh'] {
+  if (!value || typeof value !== 'object') return undefined
+  const mesh = value as NonNullable<LayerItem['liquifyMesh']>
+  if (typeof mesh.sourceMediaId !== 'string' || !mesh.sourceMediaId || !Array.isArray(mesh.offsets)) return undefined
+  const offsets = mesh.offsets.filter((entry) => Array.isArray(entry) && entry.length === 3 &&
+    Number.isSafeInteger(entry[0]) && entry[0] >= 0 && Number.isFinite(entry[1]) && Number.isFinite(entry[2]))
+  if (!offsets.length) return undefined
+  return {
+    sourceMediaId: mesh.sourceMediaId,
+    sourcePixelMaskId: typeof mesh.sourcePixelMaskId === 'string' && mesh.sourcePixelMaskId ? mesh.sourcePixelMaskId : undefined,
+    sourceEraseStrokes: readEraseStrokes(mesh.sourceEraseStrokes),
+    step: mesh.step === 1 || mesh.step === 2 || mesh.step === 4 ? mesh.step : undefined,
+    nearest: typeof mesh.nearest === 'boolean' ? mesh.nearest : undefined,
+    offsets,
+  }
 }
 
 export function readLayer(value: unknown): LayerItem | null {
@@ -121,8 +149,14 @@ export function readLayer(value: unknown): LayerItem | null {
   return {
     id, mediaId, canvasId, kind, name, x, y, width, height, blendMode, hidden, blur: readBlur(item.blur),
     variantStates: canvasId === null ? undefined : readLayerVariants(item.variantStates),
+    mediaFit: item.mediaFit === 'contain' ? 'contain' : undefined,
+    mediaCrop: readMediaCrop(item.mediaCrop),
+    opacity: typeof item.opacity === 'number' && Number.isFinite(item.opacity)
+      ? Math.min(1, Math.max(0, item.opacity)) : undefined,
     pixelMaskId: typeof item.pixelMaskId === 'string' && item.pixelMaskId ? item.pixelMaskId : undefined,
+    maskDisabled: item.maskDisabled === true ? true : undefined,
     eraseStrokes: kind === 'image' ? readEraseStrokes(item.eraseStrokes) : undefined,
+    liquifyMesh: kind === 'image' ? readLiquifyMesh(item.liquifyMesh) : undefined,
   }
 }
 

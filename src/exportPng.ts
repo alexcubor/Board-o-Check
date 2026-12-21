@@ -1,7 +1,7 @@
 import { canvasVariantChoices, switchCanvasVariant } from './canvasVariants'
-import { fitLayerMedia, layerScreenBox, touchesCanvasEdge, type Bounds } from './geometry'
+import { fitLayerContent, layerScreenBox, layerUsesCoverFit, type Bounds } from './geometry'
 import { strings } from './i18n'
-import { applyEraser, clipWithPixelMask, LayerRasterError, loadMedia, loadPixelMask, surface, type RasterSources } from './layerRaster'
+import { applyLayerMask, LayerRasterError, loadMedia, loadPixelMask, surface, type RasterSources } from './layerRaster'
 import type { BoardDocument, CanvasItem, LayerItem } from './types'
 
 export class PngExportError extends LayerRasterError {}
@@ -18,10 +18,19 @@ type ExportPickers = Window & {
   showDirectoryPicker?: (options: { id: string; mode: 'readwrite' }) => Promise<FileSystemDirectoryHandle>
 }
 
-function drawMedia(context: CanvasRenderingContext2D, media: Awaited<ReturnType<typeof loadMedia>>, box: Bounds, cover: boolean, blur = 0) {
-  const fit = fitLayerMedia(box, media.width, media.height, cover)
+function drawMedia(
+  context: CanvasRenderingContext2D, media: Awaited<ReturnType<typeof loadMedia>>,
+  box: Bounds, cover: boolean, { blur = 0, mediaCrop }: LayerItem,
+) {
+  const fit = fitLayerContent(box, media.width, media.height, cover, mediaCrop)
+  context.save()
   context.filter = blur > 0 ? `blur(${blur}px)` : 'none'
-  if (cover) {
+  if (mediaCrop) {
+    context.beginPath()
+    context.rect(box.x, box.y, box.width, box.height)
+    context.clip()
+    context.drawImage(media.source, fit.x, fit.y, fit.width, fit.height)
+  } else if (cover) {
     const width = box.width / fit.scale
     const height = box.height / fit.scale
     context.drawImage(media.source, (media.width - width) / 2, (media.height - height) / 2,
@@ -29,6 +38,7 @@ function drawMedia(context: CanvasRenderingContext2D, media: Awaited<ReturnType<
   } else {
     context.drawImage(media.source, fit.x, fit.y, fit.width, fit.height)
   }
+  context.restore()
   return fit
 }
 
@@ -38,29 +48,30 @@ async function drawLayer(
 ) {
   const media = await loadMedia(layer, source)
   output.save()
+  output.globalAlpha = layer.opacity ?? 1
   if (!isolated && layer.blendMode !== 'normal') output.globalCompositeOperation = layer.blendMode
-  const mask = await loadPixelMask(layer, source)
-  if (layer.eraseStrokes?.length || mask) {
+  const mask = layer.maskDisabled ? undefined : await loadPixelMask(layer, source)
+  const strokes = layer.maskDisabled ? undefined : layer.eraseStrokes
+  if (strokes?.length || mask) {
     const local = surface(box.width, box.height)
-    const fit = drawMedia(local, media, { ...box, x: 0, y: 0 }, cover, layer.blur)
+    const fit = drawMedia(local, media, { ...box, x: 0, y: 0 }, cover, layer)
     local.filter = 'none'
-    if (layer.eraseStrokes?.length) applyEraser(local, layer.eraseStrokes, fit)
-    if (mask) clipWithPixelMask(local, mask, fit)
+    applyLayerMask(local, fit, mask, strokes)
     output.drawImage(local.canvas, box.x, box.y)
     local.canvas.width = 0
   } else {
-    drawMedia(output, media, box, cover, layer.blur)
+    drawMedia(output, media, box, cover, layer)
   }
   output.restore()
 }
 
-async function renderPng(item: CanvasItem | LayerItem, doc: BoardDocument, source: RasterSources) {
+export async function renderPng(item: CanvasItem | LayerItem, doc: BoardDocument, source: RasterSources) {
   const width = Math.max(1, Math.round(item.width))
   const height = Math.max(1, Math.round(item.height))
   const output = surface(width, height)
   if ('canvasId' in item) {
     const parent = doc.canvases.find((canvas) => canvas.id === item.canvasId)
-    await drawLayer(output, item, { x: 0, y: 0, width, height }, Boolean(parent && touchesCanvasEdge(item, parent)), source, true)
+    await drawLayer(output, item, { x: 0, y: 0, width, height }, Boolean(parent && layerUsesCoverFit(item, parent)), source, true)
   } else {
     output.fillStyle = '#fff'
     output.fillRect(0, 0, width, height)
@@ -70,7 +81,7 @@ async function renderPng(item: CanvasItem | LayerItem, doc: BoardDocument, sourc
       if (layer.canvasId !== item.id || layer.hidden) continue
       const { left, top, width, height } = layerScreenBox(layer, 1)
       await drawLayer(content, layer, { x: left + padding, y: top + padding, width, height },
-        touchesCanvasEdge(layer, item), source, false)
+        layerUsesCoverFit(layer, item), source, false)
     }
     if (content !== output) {
       output.filter = `blur(${item.blur}px)`
@@ -82,10 +93,10 @@ async function renderPng(item: CanvasItem | LayerItem, doc: BoardDocument, sourc
   return encodePng(output, strings.exportFailed)
 }
 
-function encodePng(output: CanvasRenderingContext2D, failure: string) {
+export function encodePng(output: CanvasRenderingContext2D, failure: string = strings.exportFailed, releaseCanvas = true) {
   return new Promise<Blob>((resolve, reject) => {
     output.canvas.toBlob((blob) => {
-      output.canvas.width = 0
+      if (releaseCanvas) output.canvas.width = 0
       if (blob) resolve(blob)
       else reject(new Error(failure))
     }, 'image/png')
@@ -127,7 +138,7 @@ export async function renderMergedLayers(layers: LayerItem[], canvases: CanvasIt
         output.clip()
       }
       await drawLayer(output, layer, { ...box, x: box.x - x, y: box.y - y },
-        Boolean(parent && touchesCanvasEdge(layer, parent)), source, false)
+        Boolean(parent && layerUsesCoverFit(layer, parent)), source, false)
       output.restore()
     }
     const blob = await encodePng(output, strings.mergeLayersFailed)

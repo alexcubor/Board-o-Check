@@ -4,20 +4,41 @@ import { strings } from './i18n'
 import type { LayerItem } from './types'
 
 type Media = { source: CanvasImageSource; width: number; height: number }
-export type RasterSources = { mediaUrls: Record<string, string>; viewport: HTMLElement | null }
+export type RasterSources = {
+  mediaUrls: Record<string, string>
+  viewport: HTMLElement | null
+  captureVideoFrame?: boolean
+}
 
 export class LayerRasterError extends Error {}
 
-export function surface(width: number, height: number) {
+export function surface(width: number, height: number, settings?: CanvasRenderingContext2DSettings) {
   const canvas = document.createElement('canvas')
   canvas.width = width
   canvas.height = height
-  const context = canvas.getContext('2d')
+  const context = canvas.getContext('2d', settings)
   if (!context) throw new Error(strings.exportFailed)
   return context
 }
 
-export async function loadMedia(layer: LayerItem, { mediaUrls, viewport }: RasterSources): Promise<Media> {
+export async function layerPixels(layer: LayerItem, media: Media, source: RasterSources) {
+  const { width, height } = media
+  const mask = layer.maskDisabled ? undefined : await loadPixelMask(layer, source)
+  const raster = surface(width, height, { willReadFrequently: true })
+  raster.drawImage(media.source, 0, 0)
+  const strokes = layer.maskDisabled ? undefined : layer.eraseStrokes
+  applyLayerMask(raster, { x: 0, y: 0, width, height, scale: 1 }, mask, strokes)
+  return raster
+}
+
+function videoFrame(video: HTMLVideoElement): Media {
+  const { videoWidth: width, videoHeight: height } = video
+  const frame = surface(width, height)
+  frame.drawImage(video, 0, 0)
+  return { source: frame.canvas, width, height }
+}
+
+export async function loadMedia(layer: LayerItem, { mediaUrls, viewport, captureVideoFrame }: RasterSources): Promise<Media> {
   const url = mediaUrls[layer.mediaId ?? layer.id]
   if (!url) throw new LayerRasterError(strings.exportMissingLayer(layer.name))
   const selector = `[data-layer-id="${CSS.escape(layer.id)}"] .layer-media`
@@ -32,10 +53,14 @@ export async function loadMedia(layer: LayerItem, { mediaUrls, viewport }: Raste
       } else image = await loadRasterImage(url)
       return { source: image, width: image.naturalWidth, height: image.naturalHeight }
     }
-    if (visible instanceof HTMLVideoElement && visible.src === url && visible.readyState >= 2) {
-      return { source: visible, width: visible.videoWidth, height: visible.videoHeight }
+    const preview = visible instanceof HTMLVideoElement && visible.src === url ? visible : undefined
+    if (preview && preview.readyState >= 2) {
+      return captureVideoFrame ? videoFrame(preview) : {
+        source: preview, width: preview.videoWidth, height: preview.videoHeight,
+      }
     }
 
+    const time = captureVideoFrame ? preview?.currentTime ?? 0 : 0
     const video = document.createElement('video')
     video.preload = 'auto'
     video.muted = true
@@ -43,19 +68,23 @@ export async function loadMedia(layer: LayerItem, { mediaUrls, viewport }: Raste
       await new Promise<void>((resolve, reject) => {
         const finish = (loaded: boolean) => {
           window.clearTimeout(timeout)
+          video.onloadedmetadata = null
           video.onloadeddata = null
+          video.onseeked = null
           video.onerror = null
           if (loaded) resolve()
           else reject(new LayerRasterError(strings.exportMissingLayer(layer.name)))
         }
         const timeout = window.setTimeout(() => finish(false), 10000)
-        video.onloadeddata = () => finish(true)
+        if (time > 0) {
+          video.onloadedmetadata = () => { video.currentTime = time }
+          video.onseeked = () => { if (video.readyState >= 2) finish(true) }
+        }
+        video.onloadeddata = () => { if (time === 0 || (!video.seeking && video.currentTime > 0)) finish(true) }
         video.onerror = () => finish(false)
         video.src = url
       })
-      const frame = surface(video.videoWidth, video.videoHeight)
-      frame.drawImage(video, 0, 0)
-      return { source: frame.canvas, width: video.videoWidth, height: video.videoHeight }
+      return videoFrame(video)
     } finally {
       video.removeAttribute('src')
       video.load()
@@ -65,14 +94,16 @@ export async function loadMedia(layer: LayerItem, { mediaUrls, viewport }: Raste
   }
 }
 
-export function applyEraser(context: CanvasRenderingContext2D, strokes: EraseStroke[], fit: ReturnType<typeof fitLayerMedia>) {
+export function drawBrushStrokes(context: CanvasRenderingContext2D, strokes: EraseStroke[], fit: ReturnType<typeof fitLayerMedia>) {
   context.save()
   context.translate(fit.x, fit.y)
   context.scale(fit.scale, fit.scale)
-  context.globalCompositeOperation = 'destination-out'
+  context.fillStyle = '#fff'
+  context.strokeStyle = '#fff'
   context.lineCap = 'round'
   context.lineJoin = 'round'
   for (const stroke of strokes) {
+    context.globalCompositeOperation = stroke.restore ? 'source-over' : 'destination-out'
     const [first, ...rest] = stroke.points
     const path = new Path2D()
     path.moveTo(...first)
@@ -106,9 +137,24 @@ export async function loadPixelMask(layer: LayerItem, source: RasterSources) {
   return loadRasterImage(url)
 }
 
-export function clipWithPixelMask(context: CanvasRenderingContext2D, mask: HTMLImageElement, fit: Bounds) {
+export function drawMaskBase(context: CanvasRenderingContext2D, fit: Bounds, mask?: HTMLImageElement) {
+  if (mask) context.drawImage(mask, fit.x, fit.y, fit.width, fit.height)
+  else {
+    context.fillStyle = '#fff'
+    context.fillRect(fit.x, fit.y, fit.width, fit.height)
+  }
+}
+
+export function applyLayerMask(
+  context: CanvasRenderingContext2D, fit: ReturnType<typeof fitLayerMedia>, mask?: HTMLImageElement, strokes?: EraseStroke[],
+) {
+  if (!mask && !strokes?.length) return
+  const alpha = surface(context.canvas.width, context.canvas.height)
+  drawMaskBase(alpha, mask ? fit : { x: 0, y: 0, width: alpha.canvas.width, height: alpha.canvas.height }, mask)
+  if (strokes?.length) drawBrushStrokes(alpha, strokes, fit)
   context.save()
   context.globalCompositeOperation = 'destination-in'
-  context.drawImage(mask, fit.x, fit.y, fit.width, fit.height)
+  context.drawImage(alpha.canvas, 0, 0)
   context.restore()
+  alpha.canvas.width = 0
 }
