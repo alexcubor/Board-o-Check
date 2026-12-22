@@ -1,5 +1,5 @@
 const { app, dialog, ipcMain } = require('electron')
-const { randomUUID } = require('node:crypto')
+const { createHash, randomUUID } = require('node:crypto')
 const { constants } = require('node:fs')
 const { lstat, mkdir, open, readFile, realpath, rename, rmdir, unlink, writeFile } = require('node:fs/promises')
 const { basename, isAbsolute, join } = require('node:path')
@@ -63,12 +63,14 @@ async function readRegularFile(path) {
   }
 }
 
-async function writeScene(directory, data, expected) {
-  const temporary = join(directory, '.board-scene-' + randomUUID())
-  const path = join(directory, SCENE)
+async function writeChecked(directory, name, data, expected, binary = false) {
+  const temporary = join(directory, '.board-write-' + randomUUID())
+  const path = join(directory, name)
   try {
     await writeFile(temporary, data, { flag: 'wx' })
-    const current = await readRegularFile(path).then((data) => new TextDecoder().decode(data), (error) => {
+    const current = await readRegularFile(path).then((content) =>
+      binary ? createHash('sha256').update(content).digest('hex') : new TextDecoder().decode(content),
+    (error) => {
       if (error.code !== 'ENOENT') throw error
       return ''
     })
@@ -163,11 +165,17 @@ function registerBoardFolders(origin, getWindow) {
     }
     const directory = await ensureDirectory(rootFor(id), parts.slice(0, -1))
     if (scene) {
-      await writeScene(directory, Buffer.from(data), expected)
+      await writeChecked(directory, SCENE, Buffer.from(data), expected)
       return
     }
 
-    const path = join(directory, parts.at(-1))
+    const name = parts.at(-1)
+    if (parts[0] === CANVASES && name.endsWith('.psd') && typeof expected === 'string' &&
+        /^psd:([a-f0-9]{64})?$/.test(expected)) {
+      await writeChecked(directory, name, Buffer.from(data), expected.slice(4), true)
+      return
+    }
+    const path = join(directory, name)
     const file = await open(path, 'wx')
     try {
       await file.writeFile(Buffer.from(data))

@@ -1,3 +1,4 @@
+import type { CanvasPsd } from './canvasPsd'
 import { desktopRememberedFolder, type BoardDirectory, type FolderDirectory } from './folderAccess'
 import { strings } from './i18n'
 import { layerAssetIds } from './media'
@@ -20,11 +21,12 @@ type MediaEntry = {
 
 type Scene = BoardDocument & {
   format: typeof format
-  version: 1
+  version: 1 | 2
   boardId?: string
   revision: string
   folders: Record<string, string>
   files: MediaEntry[]
+  psds?: Record<string, CanvasPsd>
 }
 
 function assetKey(canvasId: string | null, id: string) {
@@ -56,7 +58,7 @@ async function sceneText(folder: FolderDirectory) {
 function readScene(text: string): Scene {
   const value = JSON.parse(text) as (Partial<Omit<Scene, 'format'>> & { format?: string }) | null
   if (
-    !value || (value.format !== format && value.format !== legacyFormat) || value.version !== 1 || typeof value.revision !== 'string' ||
+    !value || (value.format !== format && value.format !== legacyFormat) || (value.version !== 1 && value.version !== 2) || typeof value.revision !== 'string' ||
     !Array.isArray(value.canvases) || !Array.isArray(value.layers) || !Array.isArray(value.files) ||
     !value.folders || typeof value.folders !== 'object'
   ) throw new Error(strings.folderFormat)
@@ -73,6 +75,12 @@ function readScene(text: string): Scene {
     value.files.some((file) => !file || typeof file.id !== 'string' || typeof file.type !== 'string' ||
       !isSegment(file.name) || (file.canvasId !== null && !canvasIds.has(file.canvasId)))
   ) throw new Error(strings.folderTree)
+
+  if (value.version === 2 && (!value.psds || value.canvases.some(({ id }) => {
+    const psd = value.psds?.[id]
+    return !psd || !isSegment(psd.name) || !psd.name.endsWith('.psd') ||
+      !/^[a-f0-9]{64}$/.test(psd.hash) || !psd.assets || !psd.layers
+  }))) throw new Error(strings.folderTree)
 
   const folders = Object.fromEntries(value.canvases.map(({ id }) => [id, value.folders![id]]))
   const boardId = typeof value.boardId === 'string' ? value.boardId : undefined
@@ -101,7 +109,11 @@ async function writeFile(
   if ('writeContents' in handle) return handle.writeContents(content, expected)
   const writer = await handle.createWritable({ mode: 'exclusive' } as FileSystemCreateWritableOptions)
   try {
-    if (expected !== undefined && await (await handle.getFile()).text() !== expected) {
+    if (expected?.startsWith('psd:')) {
+      const file = await handle.getFile()
+      const current = file.size ? await (await import('./canvasPsd')).psdHash(await file.arrayBuffer()) : ''
+      if (current !== expected.slice(4)) throw new Error(strings.folderChanged)
+    } else if (expected !== undefined && await (await handle.getFile()).text() !== expected) {
       throw new Error(strings.folderChanged)
     }
     await writer.write(content)
@@ -119,6 +131,10 @@ function comparableName(name: string) {
 export class FolderProject {
   private scene: Scene | null = null
   private text: string | null = null
+  private readonly psdSignatures = new Map<string, string>()
+  private readonly pendingPsds = new Map<string, { folder: string; signature: string; entry: CanvasPsd }>()
+
+  get canMigrateToPsd() { return this.scene?.version === 1 }
 
   constructor(readonly folder: BoardDirectory) {}
 
@@ -131,9 +147,11 @@ export class FolderProject {
   layerFilePath(layer: LayerItem) {
     const scene = this.scene
     const file = scene?.files.find((entry) => entry.id === (layer.mediaId ?? layer.id) && entry.canvasId === layer.canvasId)
-    if (!scene || !file) return undefined
+    if (!scene) return undefined
     const root = (this.folder.path ?? this.folder.name).replace(/\/$/, '')
-    return [root, ...assetFolderParts(scene, file.canvasId), file.name].join('/')
+    if (file) return [root, ...assetFolderParts(scene, file.canvasId), file.name].join('/')
+    const psd = layer.canvasId && scene.psds?.[layer.canvasId]
+    return psd && layer.canvasId ? [root, ...assetFolderParts(scene, layer.canvasId), psd.name].join('/') : undefined
   }
 
   async open() {
@@ -149,8 +167,11 @@ export class FolderProject {
     const { canvases, layers, files } = this.scene
     const entries = new Map(files.map((entry) => [assetKey(entry.canvasId, entry.id), entry]))
     const media = new Map<string, Blob>()
+    const codec = this.scene.version === 2 ? await import('./canvasPsd') : undefined
     for (const layer of layers) {
+      const embedded = codec && layer.canvasId !== null ? new Set(codec.psdLayerAssets(layer)) : undefined
       for (const id of layerAssetIds(layer)) {
+        if (embedded?.has(id)) continue
         const entry = entries.get(assetKey(layer.canvasId, id))
         if (!entry) throw new Error(strings.missingEntry(layer.name))
         try {
@@ -164,30 +185,80 @@ export class FolderProject {
       }
     }
 
-    return { doc: { canvases, layers }, media }
+    if (!codec) return { doc: { canvases, layers }, media }
+    const reopenedCanvases = []
+    const stacks = new Map<string, LayerItem[]>()
+    for (const canvas of canvases) {
+      const entry = this.scene.psds![canvas.id]
+      const directory = await assetFolder(this.folder, this.scene, canvas.id)
+      const file = await (await directory.getFileHandle(entry.name)).getFile()
+      const result = await codec.readCanvasPsd(await file.arrayBuffer(), entry, canvas,
+        layers.filter((layer) => layer.canvasId === canvas.id), media)
+      reopenedCanvases.push(result.canvas)
+      stacks.set(canvas.id, result.layers)
+      this.scene.psds![canvas.id] = result.entry
+      if (result.entry === entry) this.psdSignatures.set(canvas.id, codec.psdSignature(canvas, result.layers))
+    }
+    const reopenedLayers = layers.flatMap((layer) => {
+      if (layer.canvasId === null) return [layer]
+      const next = stacks.get(layer.canvasId)?.shift()
+      return next ? [next] : []
+    })
+    for (const stack of stacks.values()) reopenedLayers.push(...stack)
+    return { doc: { canvases: reopenedCanvases, layers: reopenedLayers }, media }
   }
 
-  async save(doc: BoardDocument, media: Map<string, Blob>) {
+  async save(doc: BoardDocument, media: Map<string, Blob>, migrateToPsd = false) {
     const currentText = await sceneText(this.folder)
     if (currentText !== this.text) throw new Error(strings.folderChanged)
     const previous = this.scene
     const boardId = previous?.boardId ?? previous?.canvases[0]?.id ?? previous?.layers[0]?.id
       ?? (previous ? '' : crypto.randomUUID())
-    const next: Scene = { format, version: 1, boardId, revision: crypto.randomUUID(), ...doc, folders: {}, files: [] }
+    const usePsd = migrateToPsd || !previous || previous.version === 2
+    const codec = usePsd ? await import('./canvasPsd') : undefined
+    const next: Scene = { format, version: usePsd ? 2 : 1, boardId, revision: crypto.randomUUID(),
+      ...doc, folders: {}, files: [], psds: usePsd ? Object.create(null) : undefined }
     const names = new Set<string>()
     for (const canvas of doc.canvases) {
       const base = (cleanName(canvas.name) || 'Холст') + ' — ' + (cleanName(canvas.id).slice(0, 8) || 'холст')
-      let name = base
+      let name = usePsd ? previous?.folders[canvas.id] ?? base : base
       for (let suffix = 2; names.has(comparableName(name)); suffix += 1) name = base + ' (' + suffix + ')'
       names.add(comparableName(name))
       Object.defineProperty(next.folders, canvas.id, { value: name, enumerable: true })
       await assetFolder(this.folder, next, canvas.id, true)
     }
 
+    if (codec) {
+      for (const canvas of doc.canvases) {
+        const layers = doc.layers.filter((layer) => layer.canvasId === canvas.id)
+        const signature = codec.psdSignature(canvas, layers)
+        const prior = previous?.psds?.[canvas.id]
+        const staged = this.pendingPsds.get(canvas.id)
+        const folder = next.folders[canvas.id]
+        if (staged?.folder === folder && staged.signature === signature) {
+          next.psds![canvas.id] = staged.entry
+          continue
+        }
+        if (!staged && prior && this.psdSignatures.get(canvas.id) === signature) {
+          next.psds![canvas.id] = prior
+          continue
+        }
+        const baseline = staged?.folder === folder ? staged.entry : prior
+        const name = baseline?.name ?? `${cleanName(canvas.name) || 'Canvas'} — ${crypto.randomUUID()}.psd`
+        const result = await codec.writeCanvasPsd(name, canvas, layers, media, baseline)
+        const directory = await assetFolder(this.folder, next, canvas.id)
+        await writeFile(await directory.getFileHandle(name, { create: !baseline }), result.blob, 'psd:' + (baseline?.hash ?? ''))
+        next.psds![canvas.id] = result.entry
+        this.pendingPsds.set(canvas.id, { folder, signature, entry: result.entry })
+      }
+    }
+
     const previousFiles = new Map(previous?.files.map((entry) => [assetKey(entry.canvasId, entry.id), entry]))
     const written = new Set<string>()
     for (const layer of doc.layers) {
+      const embedded = codec && layer.canvasId !== null ? new Set(codec.psdLayerAssets(layer)) : undefined
       for (const id of layerAssetIds(layer)) {
+        if (embedded?.has(id)) continue
         const key = assetKey(layer.canvasId, id)
         if (written.has(key)) continue
         written.add(key)
@@ -210,7 +281,10 @@ export class FolderProject {
     await writeFile(handle, text, currentText ?? '')
     this.scene = next
     this.text = text
-    if (previous) await this.cleanPreviousFiles(previous, next)
+    for (const [id, staged] of this.pendingPsds) this.psdSignatures.set(id, staged.signature)
+    this.pendingPsds.clear()
+    // Leave the legacy originals in place until the migrated PSDs have been verified.
+    if (previous && previous.version === next.version) await this.cleanPreviousFiles(previous, next)
   }
 
   private async cleanPreviousFiles(previous: Scene, next: Scene) {

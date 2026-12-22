@@ -19,6 +19,7 @@ export function useBoardFolder({ session, ready, readDocument, onOpen }: Options
   const [remembered, setRemembered] = useState<BoardDirectory>()
   const [opening, setOpening] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [canMigrate, setCanMigrate] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const openingRef = useRef(false)
   const dirty = useRef(false)
@@ -26,19 +27,20 @@ export function useBoardFolder({ session, ready, readDocument, onOpen }: Options
   const supported = Boolean(folderPicker())
   const afterSave = useCallback(() => queue.current.catch(() => undefined), [])
 
-  const save = useCallback((doc: BoardDocument) => {
+  const save = useCallback((doc: BoardDocument, migrate = false) => {
     const current = session.current
     if (!current) return
     const media = new Map(current.media)
     dirty.current = true
     setSaving(true)
     setError(null)
-    const task = queue.current.catch(() => undefined).then(() => current.project.save(doc, media))
+    const task = queue.current.catch(() => undefined).then(() => current.project.save(doc, media, migrate))
     queue.current = task
     void task.then(
       () => {
         if (queue.current !== task) return
         dirty.current = false
+        setCanMigrate(current.project.canMigrateToPsd)
         setSaving(false)
       },
       (failure: unknown) => {
@@ -73,6 +75,7 @@ export function useBoardFolder({ session, ready, readDocument, onOpen }: Options
       queue.current = Promise.resolve()
       onOpen(doc, media, project.viewKey)
       setName(folder.name)
+      setCanMigrate(project.canMigrateToPsd)
       setRemembered(folder)
       setError(null)
       await rememberedFolder(folder)
@@ -139,6 +142,8 @@ export function useBoardFolder({ session, ready, readDocument, onOpen }: Options
         return remembered
       })
     },
+    canMigrate,
+    migrate: () => save(readDocument(), true),
     retry: () => save(readDocument()),
   }
 }

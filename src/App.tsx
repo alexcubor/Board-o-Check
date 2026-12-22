@@ -1599,6 +1599,8 @@ export function App() {
           opening={folder.opening}
           saving={folder.saving}
           error={folder.error}
+          canMigrate={folder.canMigrate}
+          onMigrate={folder.migrate}
           onChoose={folder.choose}
           onReconnect={folder.reconnect}
           onRetry={folder.retry}

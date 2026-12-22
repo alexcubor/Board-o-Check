@@ -7,13 +7,15 @@ type Props = {
   opening: boolean
   saving: boolean
   error: string | null
+  canMigrate: boolean
+  onMigrate: () => void
   onChoose: () => void
   onReconnect: () => void
   onRetry: () => void
 }
 
 export function FolderControls({
-  supported, name, rememberedName, ready, opening, saving, error, onChoose, onReconnect, onRetry,
+  supported, name, rememberedName, ready, opening, saving, error, canMigrate, onMigrate, onChoose, onReconnect, onRetry,
 }: Props) {
   return (
     <section className="folder-controls" aria-label={strings.boardStorage}>
@@ -27,6 +29,9 @@ export function FolderControls({
         <button type="button" disabled={!ready || opening} onClick={onReconnect} title={rememberedName}>
           {strings.openFolder(rememberedName)}
         </button>
+      )}
+      {canMigrate && name && (
+        <button type="button" disabled={saving || opening} onClick={onMigrate}>{strings.migratePsd}</button>
       )}
       {opening && <p className="folder-status" role="status">{strings.openingFolder}</p>}
       {!supported && <p className="folder-error">{strings.folderSupport}</p>}
