@@ -9,6 +9,18 @@ export const DEFAULT_CANVAS_HEIGHT = 600
 
 export type Bounds = Pick<CanvasItem, 'x' | 'y' | 'width' | 'height'>
 
+export function trackedBounds(box: Bounds, offset: { x: number; y: number; scale?: number }): Bounds {
+  const scale = offset.scale ?? 1
+  const width = box.width * scale
+  const height = box.height * scale
+  return {
+    x: box.x + offset.x + (box.width - width) / 2,
+    y: box.y + offset.y + box.height - height,
+    width,
+    height,
+  }
+}
+
 export function freeBoardPosition(box: Bounds, occupied: Bounds[], gap: number) {
   const nextEdge = (axis: 'x' | 'y', cross: 'x' | 'y', size: 'width' | 'height', crossSize: 'width' | 'height') => {
     let start = box[axis]
@@ -28,13 +40,17 @@ export function freeBoardPosition(box: Bounds, occupied: Bounds[], gap: number) 
 }
 
 export function layerScreenBox({ x, y, width, height }: Bounds, zoom: number) {
-  const left = Math.round(x * zoom)
-  const top = Math.round(y * zoom)
+  return { left: x * zoom, top: y * zoom, width: width * zoom, height: height * zoom }
+}
+
+export function layerRasterBox({ x, y, width, height }: Bounds) {
+  const left = Math.round(x)
+  const top = Math.round(y)
   return {
     left,
     top,
-    width: Math.max(1, Math.round((x + width) * zoom) - left),
-    height: Math.max(1, Math.round((y + height) * zoom) - top),
+    width: Math.max(1, Math.round(x + width) - left),
+    height: Math.max(1, Math.round(y + height) - top),
   }
 }
 

@@ -1,6 +1,8 @@
 import { strings } from '../i18n'
-import { useEffect, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
-import { cropLayerBounds, fitLayerContent, gridSpacing, layerScreenBox, resizeBounds, resizeProportionally, scaleBounds, screenToWorld, layerUsesCoverFit, zoomAt, type Bounds } from '../geometry'
+import { useLayerTracking } from '../useLayerTracking'
+import { useSizeBadgeClearance } from '../useSizeBadgeClearance'
+import { Fragment, useEffect, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
+import { cropLayerBounds, fitLayerContent, gridSpacing, layerScreenBox, resizeBounds, resizeProportionally, scaleBounds, screenToWorld, layerUsesCoverFit, trackedBounds, zoomAt, type Bounds } from '../geometry'
 import { groupSnapTargets, scaleSelectionGroup, selectionGroup, type SelectionGroup } from '../groupTransform'
 import { hitsImagePixel, imagePixelGeometry } from '../imageHitTest'
 import { loadLiquifyRaster, pushPixels, type LiquifyRaster } from '../liquify'
@@ -8,8 +10,8 @@ import { ERASER_SOFT_EDGE, isMaskBrush, toolFromCode, type ErasePoint, type Eras
 import { hasTransferFiles, isMediaFile, transferFiles } from '../media'
 import type { PixelSelection } from '../pixelSelection'
 import { snapMove, snapResize, type SnapGuide } from '../snapping'
-import type { BlendMode, Camera, CanvasItem, Dimension, Editing, Handle, LayerItem } from '../types'
-import { CanvasPlayback } from './CanvasPlayback'
+import type { BlendMode, Camera, CanvasItem, Dimension, Editing, Handle, LayerItem, LayerTracking } from '../types'
+import { VideoTransport } from './VideoTransport'
 import { CanvasVariantSlider } from './CanvasVariantSlider'
 import { LayerNode } from './LayerNode'
 import { NameField } from './NameField'
@@ -225,6 +227,7 @@ type BoardProps = {
   onZoomBy: (factor: number) => void
   onZoomReset: () => void
   onFit: () => void
+  onSaveTracking: (id: string, tracking: LayerTracking) => boolean
   onDropMedia: (canvasId: string | null, files: File[], x: number, y: number) => void
   viewportRef: RefObject<HTMLDivElement | null>
 }
@@ -272,9 +275,11 @@ export function Board({
   onZoomBy,
   onZoomReset,
   onFit,
+  onSaveTracking,
   onDropMedia,
   viewportRef,
 }: BoardProps) {
+  useSizeBadgeClearance(viewportRef)
   const gesture = useRef<Gesture | null>(null)
   const liquifyFinishing = useRef(false)
   const [liquifyPreview, setLiquifyPreview] = useState<{ id: string; canvas: HTMLCanvasElement } | null>(null)
@@ -787,7 +792,7 @@ export function Board({
   function onViewportPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     if (gesture.current) return
     const target = event.target as Element
-    if (target.closest('button, input, [data-handle], .zoom-hud, .board-tools, .frame-variants')) return
+    if (target.closest('button, input, [data-handle], .zoom-hud, .board-tools, .frame-variants, .playback-transport, .selection-size')) return
     finishPropertyEdit()
     if (event.button === 1) event.preventDefault()
     if (event.button === 1 || spaceRef.current) {
@@ -1021,9 +1026,22 @@ export function Board({
     callbacks.current.onGestureEnd()
   }
 
-  function screenBlur(item: CanvasItem | LayerItem) {
-    const blur = blurPreview?.id === item.id ? blurPreview.value : item.blur ?? 0
-    return blur * camera.zoom
+  function elementBlur(item: CanvasItem | LayerItem) {
+    return blurPreview?.id === item.id ? blurPreview.value : item.blur ?? 0
+  }
+
+  const trackingOffsets = useLayerTracking(viewportRef, { canvases, layers }, mediaUrls, onSaveTracking)
+  function trackOffset(layer: LayerItem) {
+    const offset = trackingOffsets.get(layer.id)
+    return offset?.trackingId === layer.tracking?.id ? offset : undefined
+  }
+
+  function trackedBox(layer: LayerItem, box: ReturnType<typeof layerScreenBox>, zoom = camera.zoom) {
+    const offset = trackOffset(layer)
+    if (!offset) return box
+    const transformed = trackedBounds({ x: box.left, y: box.top, width: box.width, height: box.height },
+      { x: offset.x * zoom, y: offset.y * zoom, scale: offset.scale })
+    return { left: transformed.x, top: transformed.y, width: transformed.width, height: transformed.height }
   }
 
   const selectedIds = new Set(selection)
@@ -1040,9 +1058,14 @@ export function Board({
   const erasePreview = eraseDraft ?? (eraseHover && hoverStroke && strokeReachesImage({ geometry: eraseHover.geometry, stroke: hoverStroke })
     ? { id: eraseHover.id, stroke: hoverStroke }
     : undefined)
-  const group = selection.length > 1 && tools.tool !== 'canvas' && !brushTool ? selectionGroup(selectedIds, canvases, layers) : undefined
+  const group = selection.length > 1 && tools.tool !== 'canvas' && !brushTool
+    ? selectionGroup(selectedIds, canvases, layers.map((layer) => {
+        const offset = trackOffset(layer)
+        return offset ? { ...layer, ...trackedBounds(layer, offset) } : layer
+      }))
+    : undefined
 
-  function renderLayer(layer: LayerItem, box: ReturnType<typeof layerScreenBox>, flush = false) {
+  function renderLayer(layer: LayerItem, flush = false) {
     return (
       <LayerNode
         key={layer.id}
@@ -1052,10 +1075,11 @@ export function Board({
         src={mediaUrls[layer.mediaId ?? layer.id]}
         pixelMaskSrc={layer.pixelMaskId ? mediaUrls[layer.pixelMaskId] : undefined}
         ready={mediaReady}
-        box={box}
+        box={trackedBox(layer, layerScreenBox(layer, 1), 1)}
+        trackingOffset={trackOffset(layer)}
         selected={selectedIds.has(layer.id)}
         flush={flush}
-        blur={screenBlur(layer)}
+        blur={elementBlur(layer)}
         eraseDraft={erasePreview?.id === layer.id ? erasePreview.stroke : undefined}
         liquifyPreview={liquifyPreview?.id === layer.id ? liquifyPreview.canvas : undefined}
       />
@@ -1064,7 +1088,7 @@ export function Board({
 
   function renderLayerSelection(layer: LayerItem, box: ReturnType<typeof layerScreenBox>) {
     return (
-      <div key={layer.id} className="layer-selection" style={box}>
+      <div key={layer.id} className="layer-selection" style={trackedBox(layer, box)}>
         {singleSelection && tools.tool === 'select' && (
           <>
             <div className="layer-handles">{renderHandles(layer)}</div>
@@ -1245,10 +1269,9 @@ export function Board({
       />
 
       {canvases.map((canvas) => {
-        const left = Math.round((canvas.x - camera.x) * camera.zoom)
-        const top = Math.round((canvas.y - camera.y) * camera.zoom)
-        const width = Math.max(1, Math.round(canvas.width * camera.zoom))
-        const height = Math.max(1, Math.round(canvas.height * camera.zoom))
+        const { left, top, width, height } = layerScreenBox(
+          { ...canvas, x: canvas.x - camera.x, y: canvas.y - camera.y }, camera.zoom,
+        )
         const selected = selectedIds.has(canvas.id)
         const editingHere = editing?.id === canvas.id && editing.where === 'canvas'
         const showHandles = tools.tool === 'select' && selected && singleSelection && width > 48 && height > 48 && !editingHere
@@ -1257,59 +1280,64 @@ export function Board({
           const src = mediaUrls[layer.mediaId ?? layer.id]
           return layer.kind === 'video' && src ? [[layer.id, src]] : []
         })
-        const blur = screenBlur(canvas)
+        const blur = elementBlur(canvas)
         const selectedLayers = canvasLayers.filter((layer) => !layer.hidden && selectedIds.has(layer.id))
 
         return (
-          <div
-            key={canvas.id}
-            className={[
-              'frame-anchor',
-              selected && singleSelection && !brushTool ? 'is-selected' : '',
-              dropTargetId === canvas.id ? 'is-drop-target' : '',
-            ]
-              .filter(Boolean)
-              .join(' ')}
-            data-testid="canvas"
-            data-id={canvas.id}
-            role="group"
-            aria-label={canvas.name}
-            style={{ left, top, width, height }}
-          >
-            <CanvasVariantSlider canvas={canvas} maxWidth={width} onSelect={onSelectVariant} onRename={onRenameVariant} />
-            <div className="frame-label" onDoubleClick={(event) => {
-              if (!gesture.current && !spaceRef.current && !event.altKey && !event.shiftKey && !event.metaKey && !event.ctrlKey) {
-                onRenameStart(canvas.id)
-              }
-            }}>
-              {editingHere ? (
-                <NameField
-                  initial={canvas.name}
-                  onCommit={(value) => onRename(canvas.id, value)}
-                  onCancel={onRenameCancel}
-                />
-              ) : (
-                <span>{canvas.name}</span>
-              )}
-            </div>
-            <div className="frame">
-              <div className="frame-content" style={{ filter: blur ? `blur(${blur}px)` : undefined }}>
-                {canvasLayers.map((layer) => renderLayer(
-                  layer, layerScreenBox(layer, camera.zoom), layerUsesCoverFit(layer, canvas),
-                ))}
+          <Fragment key={canvas.id}>
+            <div
+              className={[
+                'frame-anchor',
+                selected && singleSelection && !brushTool ? 'is-selected' : '',
+                dropTargetId === canvas.id ? 'is-drop-target' : '',
+              ]
+                .filter(Boolean)
+                .join(' ')}
+              data-testid="canvas"
+              data-id={canvas.id}
+              role="group"
+              aria-label={canvas.name}
+              style={{ translate: `${left}px ${top}px`, width, height }}
+            >
+              <CanvasVariantSlider canvas={canvas} maxWidth={width} onSelect={onSelectVariant} onRename={onRenameVariant} />
+              <div className="frame-label" onDoubleClick={(event) => {
+                if (!gesture.current && !spaceRef.current && !event.altKey && !event.shiftKey && !event.metaKey && !event.ctrlKey) {
+                  onRenameStart(canvas.id)
+                }
+              }}>
+                {editingHere ? (
+                  <NameField
+                    initial={canvas.name}
+                    onCommit={(value) => onRename(canvas.id, value)}
+                    onCancel={onRenameCancel}
+                  />
+                ) : (
+                  <span>{canvas.name}</span>
+                )}
               </div>
+              <div className="frame">
+                <div className="frame-content" style={{
+                  width: canvas.width, height: canvas.height, transform: `scale(${camera.zoom})`,
+                  filter: blur ? `blur(${blur}px)` : undefined,
+                }}>
+                  {canvasLayers.map((layer) => renderLayer(layer, layerUsesCoverFit(layer, canvas)))}
+                </div>
+              </div>
+              {showHandles && renderHandles(canvas)}
+              {selected && singleSelection && tools.tool === 'select' && (
+                <SelectionSize
+                  width={canvas.width}
+                  height={canvas.height}
+                  onChange={(dimension, value) => onResizeElement(canvas.id, dimension, value)}
+                />
+              )}
+              {!brushTool && singleSelection && selectedLayers.map((layer) => renderLayerSelection(layer, layerScreenBox(layer, camera.zoom)))}
             </div>
-            {videoSources.length > 0 && <CanvasPlayback mediaKey={JSON.stringify(videoSources.sort())} />}
-            {showHandles && renderHandles(canvas)}
-            {selected && singleSelection && tools.tool === 'select' && (
-              <SelectionSize
-                width={canvas.width}
-                height={canvas.height}
-                onChange={(dimension, value) => onResizeElement(canvas.id, dimension, value)}
-              />
+            {videoSources.length > 0 && (
+              <VideoTransport ownerId={canvas.id} mediaKey={JSON.stringify(videoSources.sort())}
+                box={{ left, top: top + height + 6, width: Math.min(width, 360) }} />
             )}
-            {!brushTool && singleSelection && selectedLayers.map((layer) => renderLayerSelection(layer, layerScreenBox(layer, camera.zoom)))}
-          </div>
+          </Fragment>
         )
       })}
 
@@ -1321,10 +1349,22 @@ export function Board({
           const item = itemAtPoint(event.clientX, event.clientY)
           if (item && isLayer(item) && item.canvasId === null) onWrapLayer(item.id)
         }}>
-          {boardLayers.map((layer) => renderLayer(layer, boardLayerBox(layer)))}
+          <div className="board-content" style={{
+            transform: `translate(${-camera.x * camera.zoom}px, ${-camera.y * camera.zoom}px) scale(${camera.zoom})`,
+          }}>
+            {boardLayers.map((layer) => renderLayer(layer))}
+          </div>
           {!brushTool && singleSelection && boardSelection.map((layer) => renderLayerSelection(layer, boardLayerBox(layer)))}
         </div>
       )}
+
+      {boardLayers.map((layer) => {
+        const src = mediaUrls[layer.mediaId ?? layer.id]
+        if (layer.kind !== 'video' || layer.hidden || !src) return null
+        const { left, top, width, height } = trackedBox(layer, boardLayerBox(layer))
+        return <VideoTransport key={layer.id} ownerId={layer.id} standalone mediaKey={src}
+          box={{ left: left + 4, top: top + Math.max(0, height - 26), width: Math.max(24, Math.min(280, width - 8)) }} />
+      })}
 
       {group && (
         <div className="layer-selection group-selection" style={layerScreenBox(

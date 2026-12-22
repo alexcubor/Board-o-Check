@@ -57,6 +57,16 @@ export type LiquifyMesh = {
   offsets: [index: number, dx: number, dy: number][]
 }
 
+export type TrackingSample = [frame: number, x: number, y: number, scale?: number]
+
+export type LayerTracking = {
+  id: string
+  samples: TrackingSample[]
+  version?: 2
+  ground?: boolean
+  exclude?: string[]
+}
+
 export type LayerItem = {
   id: string
   mediaId?: string
@@ -74,6 +84,7 @@ export type LayerItem = {
   eraseStrokes?: EraseStroke[]
   pixelMaskId?: string
   maskDisabled?: boolean
+  tracking?: LayerTracking
   liquifyMesh?: LiquifyMesh
   hidden?: boolean
   blur?: number

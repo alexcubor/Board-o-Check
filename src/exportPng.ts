@@ -1,5 +1,5 @@
 import { canvasVariantChoices, switchCanvasVariant } from './canvasVariants'
-import { fitLayerContent, layerScreenBox, layerUsesCoverFit, type Bounds } from './geometry'
+import { fitLayerContent, layerRasterBox, layerUsesCoverFit, trackedBounds, type Bounds } from './geometry'
 import { strings } from './i18n'
 import { applyLayerMask, LayerRasterError, loadMedia, loadPixelMask, surface, type RasterSources } from './layerRaster'
 import type { BoardDocument, CanvasItem, LayerItem } from './types'
@@ -18,7 +18,7 @@ type ExportPickers = Window & {
   showDirectoryPicker?: (options: { id: string; mode: 'readwrite' }) => Promise<FileSystemDirectoryHandle>
 }
 
-function drawMedia(
+export function drawMedia(
   context: CanvasRenderingContext2D, media: Awaited<ReturnType<typeof loadMedia>>,
   box: Bounds, cover: boolean, { blur = 0, mediaCrop }: LayerItem,
 ) {
@@ -65,6 +65,15 @@ async function drawLayer(
   output.restore()
 }
 
+function visiblePosition(layer: LayerItem, source: RasterSources) {
+  if (!layer.tracking) return layer
+  const element = source.viewport?.querySelector<HTMLElement>(`[data-layer-id="${CSS.escape(layer.id)}"]`)
+  return { ...layer, ...trackedBounds(layer, {
+    x: Number(element?.dataset.trackingX ?? 0), y: Number(element?.dataset.trackingY ?? 0),
+    scale: Number(element?.dataset.trackingScale ?? 1),
+  }) }
+}
+
 export async function renderPng(item: CanvasItem | LayerItem, doc: BoardDocument, source: RasterSources) {
   const width = Math.max(1, Math.round(item.width))
   const height = Math.max(1, Math.round(item.height))
@@ -79,7 +88,7 @@ export async function renderPng(item: CanvasItem | LayerItem, doc: BoardDocument
     const content = padding ? surface(width + 2 * padding, height + 2 * padding) : output
     for (const layer of doc.layers) {
       if (layer.canvasId !== item.id || layer.hidden) continue
-      const { left, top, width, height } = layerScreenBox(layer, 1)
+      const { left, top, width, height } = layerRasterBox(visiblePosition(layer, source))
       await drawLayer(content, layer, { x: left + padding, y: top + padding, width, height },
         layerUsesCoverFit(layer, item), source, false)
     }
@@ -112,7 +121,7 @@ export async function renderMergedLayers(layers: LayerItem[], canvases: CanvasIt
     if (layer.hidden && !hidden) return []
     const parent = canvases.find((canvas) => canvas.id === layer.canvasId)
     const clip = sharedParent ? undefined : parent
-    const { left, top, width, height } = layerScreenBox(layer, 1)
+    const { left, top, width, height } = layerRasterBox(visiblePosition(layer, source))
     const box = { x: left + (clip?.x ?? 0), y: top + (clip?.y ?? 0), width, height }
     const padding = Math.ceil(3 * (layer.blur ?? 0))
     const x = Math.max(box.x - padding, clip?.x ?? -Infinity)

@@ -10,6 +10,7 @@ import { captureBoardView, LOCAL_VIEW_KEY, restoreBoardView, saveBoardView, type
 import { recordVariantEdits, scaleLayerVariants, switchCanvasVariant } from './canvasVariants'
 import { isMaskBrush, MAX_ERASER_SIZE, MIN_ERASER_SIZE, toolFromCode, type BoardTool, type EraseStroke } from './eraser'
 import { encodePng, exportPng, renderMergedLayers, renderPng } from './exportPng'
+import { canTrackLayer } from './layerTracking'
 import { layerPixels, LayerRasterError, loadMedia, surface } from './layerRaster'
 import { copySelectedPixels, deleteSelectedPixels, intersect, selectLayerPixels, type CopiedPixels, type PixelSelection } from './pixelSelection'
 import { saveLiquifyMesh, type LiquifyRaster } from './liquify'
@@ -43,7 +44,7 @@ import {
   transferFiles,
 } from './media'
 import { hasSavedBoard, loadCanvases, loadLayers, saveCanvases, saveLayers } from './storage'
-import type { BlendMode, BoardDocument as Doc, Camera, CanvasItem, CanvasVariant, Dimension, Editing, LayerItem } from './types'
+import type { BlendMode, BoardDocument as Doc, Camera, CanvasItem, CanvasVariant, Dimension, Editing, LayerItem, LayerTracking } from './types'
 import { useBoardFolder, type FolderSession } from './useBoardFolder'
 
 const INITIAL_CAMERA: Camera = { x: -160, y: -120, zoom: 1 }
@@ -94,7 +95,8 @@ function insertLayersAbove(layers: LayerItem[], created: LayerItem[], anchor?: L
 }
 
 function copyLayer(layer: LayerItem, canvasId: string | null): LayerItem {
-  return { ...layer, id: crypto.randomUUID(), canvasId, mediaId: layer.mediaId ?? layer.id, variantStates: undefined }
+  const tracking = layer.tracking ? { ...layer.tracking, id: crypto.randomUUID() } : undefined
+  return { ...layer, id: crypto.randomUUID(), canvasId, mediaId: layer.mediaId ?? layer.id, variantStates: undefined, tracking }
 }
 
 function newCanvas(canvases: CanvasItem[], x: number, y: number): CanvasItem {
@@ -937,6 +939,40 @@ export function App() {
     [commitDoc],
   )
 
+  const setLayerTracking = useCallback((ids: string[], action: 'enable' | 'remove' | 'reset') => {
+    if (openingRef.current || gestureBefore.current) return
+    const doc = readDocument()
+    const targets = doc.layers.filter((layer) => ids.includes(layer.id))
+    const exclude = targets.length > 1 ? targets.map(({ id }) => id) : undefined
+    const eligible = action === 'enable'
+      ? targets.filter((layer) => !layer.tracking && canTrackLayer(layer, doc, exclude))
+      : targets.filter((layer) => layer.tracking)
+    if (!eligible.length) {
+      if (action === 'enable') setOperationNotice(strings.trackingNeedsVideo)
+      return
+    }
+    setOperationNotice(null)
+    const changes = new Map<string, LayerTracking | undefined>(eligible.map((layer) => [
+      layer.id, action === 'remove' ? undefined : {
+        id: crypto.randomUUID(), version: 2, samples: [], exclude: exclude ?? layer.tracking?.exclude,
+      },
+    ]))
+    commitDoc((current) => ({ ...current, layers: current.layers.map((item) =>
+      changes.has(item.id) ? { ...item, tracking: changes.get(item.id) } : item,
+    ) }))
+  }, [commitDoc, openingRef, readDocument])
+
+  const saveLayerTracking = useCallback((id: string, tracking: LayerTracking) => {
+    if (openingRef.current || gestureBefore.current) return false
+    const doc = readDocument()
+    const layer = doc.layers.find((item) => item.id === id)
+    if (layer?.tracking?.id !== tracking.id) return false
+    const layers = doc.layers.map((item) => item.id === id ? { ...item, tracking } : item)
+    onLiveLayers(layers)
+    saveFolder({ ...doc, layers })
+    return true
+  }, [onLiveLayers, openingRef, readDocument, saveFolder])
+
   const setLayerVisibility = useCallback(
     (id: string, visible: boolean) => {
       const current = layersRef.current.find((layer) => layer.id === id)
@@ -1636,12 +1672,14 @@ export function App() {
         onRenameVariant={renameCanvasVariant}
         onZoomBy={zoomBy}
         onZoomReset={zoomReset}
+        onSaveTracking={saveLayerTracking}
         onFit={fit}
         onDropMedia={addMedia}
         viewportRef={viewportRef}
       />
       <PropertiesPanel
         item={selectedItem}
+        selectedLayers={layers.filter((layer) => selection.includes(layer.id))}
         selectionCount={selection.length}
         onExport={(item) => exportPng(item, { canvases, layers }, { mediaUrls, viewport: viewportRef.current })}
         onAddVariant={addCanvasVariant}
@@ -1651,6 +1689,7 @@ export function App() {
         onPreviewBlend={previewBlend}
         onBlurChange={(id, blur) => updateElement(id, { blur })}
         onPreviewBlur={previewBlur}
+        onTracking={setLayerTracking}
       />
       {layerMenu && (
         <LayerContextMenu x={layerMenu.x} y={layerMenu.y} onClose={closeLayerMenu}

@@ -1,8 +1,8 @@
 import { strings } from '../i18n'
-import { useId, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
+import { useId, useState } from 'react'
+import type { TrackingOffset } from '../layerTracking'
 import type { EraseStroke } from '../eraser'
 import { ImageEraseMask } from './ImageEraseMask'
-import { VideoPlaybackButton } from './VideoPlaybackButton'
 import { uncroppedMediaBox, type layerScreenBox } from '../geometry'
 import type { BlendMode, LayerItem } from '../types'
 
@@ -16,18 +16,13 @@ type LayerNodeProps = {
   selected: boolean
   flush: boolean
   blur: number
+  trackingOffset?: TrackingOffset
   eraseDraft?: EraseStroke
   pixelMaskSrc?: string
   liquifyPreview?: HTMLCanvasElement
 }
 
-export function LayerNode({ layer, blendMode, opacity, src, ready, box, selected, flush, blur, eraseDraft, pixelMaskSrc, liquifyPreview }: LayerNodeProps) {
-  const mediaRef = useRef<HTMLVideoElement>(null)
-  const [playing, setPlaying] = useState(false)
-  const standalone = layer.canvasId === null
-  useLayoutEffect(() => {
-    if (standalone && layer.hidden) mediaRef.current?.pause()
-  }, [standalone, layer.hidden])
+export function LayerNode({ layer, blendMode, opacity, src, ready, box, selected, flush, blur, trackingOffset, eraseDraft, pixelMaskSrc, liquifyPreview }: LayerNodeProps) {
   const maskId = useId()
   const [imageSize, setImageSize] = useState<{ src: string; width: number; height: number }>()
   const maskEnabled = !layer.maskDisabled || Boolean(eraseDraft)
@@ -50,20 +45,15 @@ export function LayerNode({ layer, blendMode, opacity, src, ready, box, selected
     maskPosition: 'center',
     maskRepeat: 'no-repeat',
   }
-  function togglePlay(event: MouseEvent<HTMLButtonElement>) {
-    event.stopPropagation()
-    const media = mediaRef.current
-    if (!media) return
-    if (media.paused) void media.play().catch(() => setPlaying(false))
-    else media.pause()
-  }
-
   return (
     <div
       className={['layer-item', selected && 'is-selected', flush && 'is-flush', crop && 'is-cropped', blur > 0 && 'has-blur'].filter(Boolean).join(' ')}
       data-testid="layer"
       data-layer-id={layer.id}
       data-kind={layer.kind}
+      data-tracking-x={trackingOffset?.x}
+      data-tracking-y={trackingOffset?.y}
+      data-tracking-scale={trackingOffset?.scale}
       hidden={layer.hidden}
       style={box}
       onDragStart={(event) => event.preventDefault()}
@@ -71,16 +61,12 @@ export function LayerNode({ layer, blendMode, opacity, src, ready, box, selected
       {src ? (
         layer.kind === 'video' ? (
           <video
-            ref={mediaRef}
             className="layer-media"
             src={src}
             playsInline
             muted={Boolean(layer.hidden)}
             preload="metadata"
             style={mediaStyle}
-            onPlay={() => setPlaying(true)}
-            onPause={() => setPlaying(false)}
-            onEnded={() => setPlaying(false)}
           />
         ) : (
           <img
@@ -108,9 +94,6 @@ export function LayerNode({ layer, blendMode, opacity, src, ready, box, selected
           strokes={layer.eraseStrokes} draft={eraseDraft} bitmap={pixelMaskSrc} />
       )}
       {pixelMaskSrc && <img className="layer-pixel-mask" src={pixelMaskSrc} alt="" hidden />}
-      {src && layer.kind === 'video' && standalone && (
-        <VideoPlaybackButton className="standalone-playback" playing={playing} onClick={togglePlay} />
-      )}
     </div>
   )
 }

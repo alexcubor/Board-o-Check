@@ -1,5 +1,5 @@
 import { readEraseStrokes } from './eraser'
-import { isBlendMode, type BlendMode, type CanvasItem, type CanvasVariant, type LayerItem, type LayerVariants, type LayerVariantState, type MediaCrop } from './types'
+import { isBlendMode, type BlendMode, type CanvasItem, type CanvasVariant, type LayerItem, type LayerTracking, type TrackingSample, type LayerVariants, type LayerVariantState, type MediaCrop } from './types'
 
 const STORAGE_KEY = 'board:canvases'
 const LAYER_KEY = 'board:layers'
@@ -121,6 +121,16 @@ function readLiquifyMesh(value: unknown): LayerItem['liquifyMesh'] {
   }
 }
 
+function readTracking(value: unknown): LayerTracking | undefined {
+  if (!value || typeof value !== 'object') return
+  const { id, samples, version, ground, exclude } = value as LayerTracking
+  if (typeof id !== 'string' || !Array.isArray(samples)) return
+  const valid = samples.filter((sample, index) => Array.isArray(sample) && (sample.length === 3 || sample.length === 4 && typeof sample[3] === 'number' && sample[3] > 0) &&
+    sample.every(Number.isFinite) && Number.isSafeInteger(sample[0]) && sample[0] >= 0 &&
+    (index === 0 || !Array.isArray(samples[index - 1]) || sample[0] > samples[index - 1][0])) as TrackingSample[]
+  return { id, samples: valid, version: version === 2 ? 2 : undefined, ground: ground === true ? true : undefined, exclude: Array.isArray(exclude) ? exclude.filter((item) => typeof item === 'string') : undefined }
+}
+
 export function readLayer(value: unknown): LayerItem | null {
   if (!value || typeof value !== 'object') return null
   const item = value as Partial<LayerItem>
@@ -155,6 +165,7 @@ export function readLayer(value: unknown): LayerItem | null {
       ? Math.min(1, Math.max(0, item.opacity)) : undefined,
     pixelMaskId: typeof item.pixelMaskId === 'string' && item.pixelMaskId ? item.pixelMaskId : undefined,
     maskDisabled: item.maskDisabled === true ? true : undefined,
+    tracking: readTracking(item.tracking),
     eraseStrokes: kind === 'image' ? readEraseStrokes(item.eraseStrokes) : undefined,
     liquifyMesh: kind === 'image' ? readLiquifyMesh(item.liquifyMesh) : undefined,
   }

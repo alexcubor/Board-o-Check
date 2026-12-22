@@ -9,6 +9,7 @@ import { ScrubSlider } from './ScrubSlider'
 
 type Props = {
   selectionCount: number
+  selectedLayers: LayerItem[]
   item: CanvasItem | LayerItem | undefined
   onExport: (item: CanvasItem | LayerItem) => Promise<number>
   onAddVariant: (canvasId: string) => void
@@ -18,11 +19,12 @@ type Props = {
   onPreviewBlend: (id: string, mode: BlendMode | null) => void
   onBlurChange: (id: string, blur: number | undefined) => void
   onPreviewBlur: (id: string, blur: number | null) => void
+  onTracking: (ids: string[], action: 'enable' | 'remove' | 'reset') => void
 }
 
 export function PropertiesPanel({
-  item, selectionCount, onExport, onAddVariant, onSelectVariant, onRenameVariant,
-  onBlend, onPreviewBlend, onBlurChange, onPreviewBlur,
+  item, selectionCount, selectedLayers, onExport, onAddVariant, onSelectVariant, onRenameVariant,
+  onBlend, onPreviewBlend, onBlurChange, onPreviewBlur, onTracking,
 }: Props) {
   const layer = item && 'canvasId' in item ? item : undefined
   const canvas = item && !('canvasId' in item) ? item : undefined
@@ -52,7 +54,17 @@ export function PropertiesPanel({
     <aside className="properties-panel" aria-label={strings.properties}>
       <h2 className="section-head">{strings.properties}</h2>
       {selectionCount > 1 ? (
-        <p className="empty-side">{strings.selectionCount(selectionCount)}</p>
+        <>
+          <p className="empty-side">{strings.selectionCount(selectionCount)}</p>
+          {selectedLayers.length > 0 && (
+            <div className="property-fields">
+              <section className="property-effects" aria-label={strings.effects}>
+                <h3>{strings.effects}</h3>
+                <TrackingControls layers={selectedLayers} onTracking={onTracking} />
+              </section>
+            </div>
+          )}
+        </>
       ) : item ? (
         <div className="property-fields" key={item.id}>
           {canvas && (
@@ -94,6 +106,7 @@ export function PropertiesPanel({
                 </button>
               </div>
             )}
+            {layer && <TrackingControls layers={[layer]} onTracking={onTracking} />}
           </section>
           <div className="property-export">
             <button type="button" className="effect-add" disabled={exporting} onClick={() => void exportSelection()}>
@@ -104,6 +117,28 @@ export function PropertiesPanel({
         </div>
       ) : <p className="empty-side">{strings.selectObject}</p>}
     </aside>
+  )
+}
+
+function TrackingControls({ layers, onTracking }: { layers: LayerItem[]; onTracking: Props['onTracking'] }) {
+  const ids = layers.map(({ id }) => id)
+  const enabled = layers.some(({ tracking }) => tracking)
+  return (
+    <>
+      {layers.some(({ tracking }) => !tracking) && (
+        <button type="button" className="effect-add" onClick={() => onTracking(ids, 'enable')}>
+          {strings.addTracking}
+        </button>
+      )}
+      {enabled && (
+        <div className="effect-row">
+          <span className="tracking-label">{strings.tracking}</span>
+          <button type="button" className="effect-add" onClick={() => onTracking(ids, 'reset')}>{strings.resetTracking}</button>
+          <button type="button" className="effect-remove" aria-label={strings.removeTracking}
+            onClick={() => onTracking(ids, 'remove')}>×</button>
+        </div>
+      )}
+    </>
   )
 }
 
