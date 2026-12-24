@@ -73,8 +73,26 @@ export function fitLayerContent(box: Bounds, width: number, height: number, cove
 
 export function cropLayerBounds(
   origin: Bounds, media: Bounds, handle: Handle, dx: number, dy: number, snapDistance: number,
+  centered = false, proportional = false,
 ) {
   const direction = resizeDirections(handle)
+  if (proportional) {
+    const proposed = resizeProportionally(origin, handle, dx, dy, centered)
+    const room = (start: number, size: number, mediaStart: number, mediaSize: number, edge: number) => {
+      const leading = centered ? 0.5 : (1 - edge) / 2
+      const trailing = 1 - leading
+      return Math.min(
+        leading ? Math.max(0, start - mediaStart) / leading : Infinity,
+        trailing ? Math.max(0, mediaStart + mediaSize - start - size) / trailing : Infinity,
+      ) / size
+    }
+    const limit = 1 + Math.min(
+      room(origin.x, origin.width, media.x, media.width, direction.x),
+      room(origin.y, origin.height, media.y, media.height, direction.y),
+    )
+    const frame = proposed.width / origin.width > limit ? scaleBounds(origin, handle, limit, centered) : proposed
+    return { ...frame, mediaCrop: frameCrop(frame, media) }
+  }
   const cropAxis = (start: number, size: number, mediaStart: number, mediaSize: number, edge: number, delta: number) => {
     if (!edge || !delta) return [start, size]
     const end = start + size
@@ -82,6 +100,11 @@ export function cropLayerBounds(
     const proposed = (edge < 0 ? start : end) + delta
     const snapped = delta * edge > 0 && Math.abs(proposed - mediaEdge) <= snapDistance ? mediaEdge : proposed
     const minimum = Math.min(1, size, mediaSize)
+    if (centered) {
+      const room = Math.min(Math.max(0, start - mediaStart), Math.max(0, mediaStart + mediaSize - end))
+      const inset = clamp(edge * ((edge < 0 ? start : end) - snapped), -room, (size - minimum) / 2)
+      return [start + inset, size - 2 * inset]
+    }
     if (edge < 0) {
       const left = clamp(snapped, Math.min(start, mediaStart), end - minimum)
       return [left, end - left]
@@ -91,13 +114,29 @@ export function cropLayerBounds(
   }
   const [x, width] = cropAxis(origin.x, origin.width, media.x, media.width, direction.x, dx)
   const [y, height] = cropAxis(origin.y, origin.height, media.y, media.height, direction.y, dy)
-  const crop = { x: (x - media.x) / media.width, y: (y - media.y) / media.height, width: width / media.width, height: height / media.height }
+  const frame = { x, y, width, height }
+  return { ...frame, mediaCrop: frameCrop(frame, media) }
+}
+
+export function frameCrop(frame: Bounds, media: Bounds): MediaCrop | undefined {
+  const crop = { x: (frame.x - media.x) / media.width, y: (frame.y - media.y) / media.height,
+    width: frame.width / media.width, height: frame.height / media.height }
   const full = Math.max(Math.abs(crop.x), Math.abs(crop.y), Math.abs(crop.width - 1), Math.abs(crop.height - 1)) < 0.000001
-  return { x, y, width, height, mediaCrop: full ? undefined : crop }
+  return full ? undefined : crop
+}
+
+export function panMedia(frame: Bounds, media: Bounds, dx: number, dy: number): Bounds {
+  const slide = (start: number, size: number, origin: number, length: number, delta: number) => {
+    if (!delta) return origin
+    const overlap = Math.min(1, size, length)
+    return clamp(origin + delta, start - length + overlap, start + size - overlap)
+  }
+  return { ...media, x: slide(frame.x, frame.width, media.x, media.width, dx),
+    y: slide(frame.y, frame.height, media.y, media.height, dy) }
 }
 
 export function layerUsesCoverFit(layer: Bounds & Pick<LayerItem, 'mediaFit'>, canvas: Bounds) {
-  if (layer.mediaFit === 'contain') return false
+  if (layer.mediaFit) return layer.mediaFit === 'cover'
   const tolerance = 0.000001
   return Math.abs(layer.x) < tolerance ||
     Math.abs(layer.y) < tolerance ||
@@ -231,9 +270,9 @@ export function resizeBounds(origin: Bounds, handle: Handle, dx: number, dy: num
   }
 }
 
-export function scaleBounds(origin: Bounds, handle: Handle, scale: number, centered = false) {
+export function scaleBounds(origin: Bounds, handle: Handle, scale: number, centered = false, minimum = 1) {
   const direction = resizeDirections(handle)
-  const factor = Math.max(scale, 1 / Math.min(origin.width, origin.height))
+  const factor = Math.max(scale, minimum / Math.min(origin.width, origin.height))
   const width = origin.width * factor
   const height = origin.height * factor
   return {
@@ -244,13 +283,13 @@ export function scaleBounds(origin: Bounds, handle: Handle, scale: number, cente
   }
 }
 
-export function resizeProportionally(origin: Bounds, handle: Handle, dx: number, dy: number, centered = false) {
+export function resizeProportionally(origin: Bounds, handle: Handle, dx: number, dy: number, centered = false, minimum = 1) {
   const direction = resizeDirections(handle)
   const x = direction.x * origin.width
   const y = direction.y * origin.height
   // Project the pointer movement onto the handle's scaling direction.
   const change = (dx * x + dy * y) / (x * x + y * y)
-  return scaleBounds(origin, handle, 1 + change * (centered ? 2 : 1), centered)
+  return scaleBounds(origin, handle, 1 + change * (centered ? 2 : 1), centered, minimum)
 }
 
 export function fitCamera(items: Bounds[], viewportWidth: number, viewportHeight: number): Camera {

@@ -239,13 +239,12 @@ export function estimateGroundStep(previous: Pyramid, current: Pyramid): GroundS
   return matrix ? { matrix, width, height } : undefined
 }
 
-export function projectGroundLayer(step: GroundStep, plane: Bounds, box: Bounds) {
+export function projectGround(step: GroundStep, plane: Bounds, point: Point) {
   const { width, height } = step
   const toPixel = plane.height / height
-  const foot = { x: box.x + box.width / 2, y: box.y + box.height }
   const normalized = {
-    x: (foot.x - plane.x - width * toPixel / 2) / plane.height,
-    y: (foot.y - plane.y) / plane.height - 0.62,
+    x: (point.x - plane.x - width * toPixel / 2) / plane.height,
+    y: (point.y - plane.y) / plane.height - 0.62,
   }
   const center = project(step.matrix, normalized)
   const across = project(step.matrix, { x: normalized.x + 0.015, y: normalized.y })

@@ -124,6 +124,10 @@ export async function desktopRememberedFolder(next?: BoardDirectory): Promise<Bo
   return grant ? new DesktopDirectory(desktop, grant) : undefined
 }
 
+export function isDesktop(folder: BoardDirectory) {
+  return folder instanceof DesktopDirectory
+}
+
 export function prefersNativeFolder(folder: BoardDirectory) {
-  return Boolean(desktopFolders()) && !(folder instanceof DesktopDirectory)
+  return Boolean(desktopFolders()) && !isDesktop(folder)
 }

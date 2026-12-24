@@ -13,6 +13,7 @@ export type BoardView = ViewCoordinates & {
   key: string
   canvasId: string | null
   selection?: string[]
+  timelines?: string[]
   tool?: BoardTool
 }
 
@@ -61,6 +62,7 @@ export function restoreBoardView(key: string, doc: BoardDocument, width: number,
   if (saved) {
     const { centerX, centerY, zoom, canvasId } = saved
     const activeCanvasId = canvasId && available.has(canvasId) ? canvasId : null
+    const layers = new Set(doc.layers.filter(({ canvasId }) => canvasId !== null).map(({ id }) => id))
     const ids = new Set([...available.keys(), ...doc.layers.map(({ id }) => id)])
     const selection = Array.isArray(saved.selection)
       ? [...new Set(saved.selection.filter((id) => ids.has(id)))]
@@ -69,6 +71,7 @@ export function restoreBoardView(key: string, doc: BoardDocument, width: number,
     return {
       canvasId: activeCanvasId,
       selection,
+      timelines: Array.isArray(saved.timelines) ? saved.timelines.filter((id) => layers.has(id)) : [],
       tool,
       camera: { x: centerX - width / (2 * zoom), y: centerY - height / (2 * zoom), zoom },
     }
@@ -90,6 +93,7 @@ export function restoreBoardView(key: string, doc: BoardDocument, width: number,
   return {
     canvasId: canvas.id,
     selection: [canvas.id],
+    timelines: [],
     tool: 'select' as const,
     camera: visible ? { x, y, zoom } : fitCamera([canvas], width, height),
   }

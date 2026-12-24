@@ -1,17 +1,20 @@
 import { strings } from '../i18n'
 export type ShortcutGesture = { canvasId: string | null }
 
-type Hint = { key: string; label: string; active?: boolean }
+type Hint = { key: string; label: string; active?: boolean; context?: 'radius' }
 
 type ShortcutHintsProps = {
   gesture: ShortcutGesture | null
-  resize: 'layer' | 'frame' | null
   parentLocked: boolean
   erasing: boolean
   maskBrush: boolean
+  tracking: boolean
+  radius: boolean
+  pen: 'pen' | 'drawing' | 'editing' | null
+  cropping: boolean
 }
 
-export function ShortcutHints({ gesture, resize, parentLocked, erasing, maskBrush }: ShortcutHintsProps) {
+export function ShortcutHints({ gesture, parentLocked, erasing, maskBrush, tracking, radius, pen, cropping }: ShortcutHintsProps) {
   const mac = /Mac|iPhone|iPad/.test(navigator.platform)
   const command = mac ? '⌘' : 'Ctrl'
   let hints: Hint[]
@@ -22,6 +25,33 @@ export function ShortcutHints({ gesture, resize, parentLocked, erasing, maskBrus
       { key: 'Shift + [ / ]', label: strings.eraserSoftnessShortcut },
     ]
     if (maskBrush) hints.push({ key: 'X', label: strings.switchMaskBrush })
+  } else if (cropping) {
+    hints = [
+      { key: 'Enter', label: strings.applyCrop },
+      { key: 'Esc', label: strings.cancelCrop },
+      { key: 'Shift', label: strings.keepRatio },
+      { key: mac ? '⌥' : 'Alt', label: strings.cropCenter },
+    ]
+  } else if (pen) {
+    const alt = mac ? '⌥' : 'Alt'
+    if (pen === 'drawing') {
+      hints = [
+        { key: 'Enter', label: strings.finishPath },
+        { key: '●', label: strings.closePath },
+        { key: 'Esc', label: strings.exitPen },
+      ]
+    } else if (pen === 'pen') {
+      hints = [{ key: strings.penGesture, label: strings.drawNode }, { key: 'Esc', label: strings.exitPen }]
+    } else {
+      hints = [
+        { key: strings.penGesture, label: strings.editNode },
+        { key: 'Shift', label: strings.moveNode },
+        { key: alt, label: strings.breakTangent },
+        { key: 'C', label: strings.toggleNode },
+        { key: strings.penDoubleClick, label: strings.continuePath },
+        { key: 'Delete', label: strings.deleteNode },
+      ]
+    }
   } else if (gesture) {
     hints = [
       {
@@ -30,17 +60,22 @@ export function ShortcutHints({ gesture, resize, parentLocked, erasing, maskBrus
         active: parentLocked,
       },
     ]
-  } else if (resize) {
-    hints = [{ key: mac ? '⌥' : 'Alt', label: strings.resizeFromCenter }]
-    if (resize === 'layer') hints.push({ key: command, label: strings.cropLayer })
   } else {
-    return null
+    hints = []
+    if (tracking) {
+      hints.push(
+        { key: command, label: strings.selectTrackPoints },
+        { key: 'Delete', label: strings.deleteTrackPoints },
+      )
+    }
+    if (radius) hints.push({ key: mac ? '⌥' : 'Alt', label: strings.roundCorner, context: 'radius' })
+    if (!hints.length) return null
   }
 
   return (
-    <ul className={resize && !gesture && !erasing ? 'shortcut-hints is-resize' : 'shortcut-hints'} aria-label={strings.shortcuts}>
-      {hints.map(({ key, label, active }) => (
-        <li key={key} className={active ? 'is-active' : undefined}>
+    <ul className={pen || cropping ? 'shortcut-hints is-wrapped' : 'shortcut-hints'} aria-label={strings.shortcuts}>
+      {hints.map(({ key, label, active, context }) => (
+        <li key={key} className={active ? 'is-active' : undefined} data-context={context}>
           <kbd>{key}</kbd>
           <span>{label}</span>
         </li>

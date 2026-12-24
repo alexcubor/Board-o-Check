@@ -1,8 +1,9 @@
-const { app, BrowserWindow, Menu, dialog } = require('electron')
+const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain } = require('electron')
 const { spawn } = require('node:child_process')
 const { existsSync, readFileSync } = require('node:fs')
 const { join, resolve } = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
+const { registerBoardDrag } = require('./boardDrag.cjs')
 const { registerBoardFolders } = require('./boardFolders.cjs')
 
 const APP_NAME = 'Board’o’Check'
@@ -79,6 +80,8 @@ function openWindow() {
   }
   window = new BrowserWindow({
     title: app.name,
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 12, y: 8 },
     width: 1440,
     height: 900,
     minWidth: 740,
@@ -115,6 +118,21 @@ if (!app.requestSingleInstanceLock()) {
     app.dock.setIcon(join(process.resourcesPath, 'dock-icon.png'))
     const russian = app.getLocale().startsWith('ru')
     registerBoardFolders(origin, () => window)
+    registerBoardDrag(origin, () => window)
+    const trusted = (event) => {
+      const frame = event.senderFrame
+      return frame && window?.webContents === event.sender && frame === event.sender.mainFrame &&
+        new URL(frame.url).origin === origin
+    }
+    ipcMain.handle('board-cache:memory', (event) => {
+      if (!trusted(event)) throw new Error('Invalid memory request')
+      const { total, free, purgeable } = process.getSystemMemoryInfo()
+      return { total: total * 1024, available: (free + purgeable) * 1024 }
+    })
+    ipcMain.handle('board-window:copy-selector', (event, text) => {
+      if (!trusted(event) || typeof text !== 'string' || text.length > 8192) throw new Error('Invalid selector copy')
+      clipboard.writeText(text)
+    })
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       { role: 'appMenu', label: APP_NAME },
       {

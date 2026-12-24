@@ -1,9 +1,11 @@
+import { paintText } from './text'
+import { pathData } from './vector'
 import { eraserBands, type EraseStroke } from './eraser'
 import type { Bounds, fitLayerMedia } from './geometry'
 import { strings } from './i18n'
 import type { LayerItem } from './types'
 
-type Media = { source: CanvasImageSource; width: number; height: number }
+export type Media = { source: CanvasImageSource; width: number; height: number }
 export type RasterSources = {
   mediaUrls: Record<string, string>
   viewport: HTMLElement | null
@@ -39,6 +41,28 @@ function videoFrame(video: HTMLVideoElement): Media {
 }
 
 export async function loadMedia(layer: LayerItem, { mediaUrls, viewport, captureVideoFrame }: RasterSources): Promise<Media> {
+  if (layer.text) {
+    const canvas = document.createElement('canvas')
+    paintText(canvas, layer.text)
+    return { source: canvas, width: canvas.width, height: canvas.height }
+  }
+  if (layer.vector) {
+    const { vector } = layer
+    const width = Math.max(1, Math.round(vector.width))
+    const height = Math.max(1, Math.round(vector.height))
+    const context = surface(width, height)
+    const path = new Path2D(pathData(vector.nodes, vector.closed))
+    if (vector.fill && vector.closed) {
+      context.fillStyle = vector.fill
+      context.fill(path)
+    }
+    context.lineWidth = vector.weight
+    context.lineCap = 'round'
+    context.lineJoin = 'round'
+    context.strokeStyle = vector.stroke
+    context.stroke(path)
+    return { source: context.canvas, width, height }
+  }
   const url = mediaUrls[layer.mediaId ?? layer.id]
   if (!url) throw new LayerRasterError(strings.exportMissingLayer(layer.name))
   const selector = `[data-layer-id="${CSS.escape(layer.id)}"] .layer-media`

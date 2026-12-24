@@ -1,7 +1,8 @@
+import { clipCorners, scaleRadius } from './corners'
 import { drawMedia } from './exportPng'
-import { fitLayerContent, layerUsesCoverFit, type Bounds } from './geometry'
+import { fitLayerContent, layerUsesCoverFit, trackedBounds, type Bounds } from './geometry'
 import { applyLayerMask, surface } from './layerRaster'
-import type { BoardDocument, CanvasItem, LayerItem, TrackingSample } from './types'
+import type { BoardDocument, CanvasItem, LayerItem, LayerTracking, TrackingPivot, TrackingSample, TrackingSettings } from './types'
 
 export const TRACKING_FPS = 15
 const TILE = 96
@@ -13,7 +14,7 @@ const PATCH_WIDTH = RADIUS * 2 + 1
 export type TrackingOffset = { x: number; y: number; scale?: number }
 type Source = { layer: LayerItem; parent?: CanvasItem }
 type MediaElement = HTMLImageElement | HTMLVideoElement
-type TrackSource = Source & { media: MediaElement; mask?: HTMLImageElement }
+export type TrackSource = Source & { media: MediaElement; mask?: HTMLImageElement; frame?: HTMLCanvasElement }
 type TrackingSurface = ReturnType<typeof createTrackingSurface>
 
 export function trackingSources(layer: LayerItem, { layers, canvases }: BoardDocument, exclude = layer.tracking?.exclude): Source[] {
@@ -40,11 +41,18 @@ function intersects(first: Bounds, second: Bounds) {
     first.y < second.y + second.height && first.y + first.height > second.y
 }
 
+export const TRACKING_PIVOT: TrackingPivot = { x: 0.5, y: 0.5 }
+
+export function pivotPoint(box: Bounds, pivot = TRACKING_PIVOT) {
+  return { x: box.x + box.width * pivot.x, y: box.y + box.height * pivot.y }
+}
+
 function anchorBounds(layer: LayerItem, doc: BoardDocument, offset: TrackingOffset, scale = 1) {
   const box = layerBounds(layer, doc.canvases.find(({ id }) => id === layer.canvasId))
+  const point = pivotPoint(trackedBounds(box, offset), layer.tracking?.pivot)
   return {
-    x: box.x + box.width / 2 + offset.x - CENTER * scale,
-    y: box.y + box.height / 2 + offset.y - CENTER * scale,
+    x: point.x - CENTER * scale,
+    y: point.y - CENTER * scale,
     width: TILE * scale, height: TILE * scale,
   }
 }
@@ -99,9 +107,10 @@ export function trackingRegion(
     if (!sourceIntersects(source, region)) continue
     const { layer: below, parent, media, mask } = source
     const isVideo = media instanceof HTMLVideoElement
-    const width = isVideo ? media.videoWidth : media.naturalWidth
-    const height = isVideo ? media.videoHeight : media.naturalHeight
-    if (!width || !height || (isVideo && media.readyState < 2)) continue
+    const width = source.frame?.width ?? (isVideo ? media.videoWidth : media.naturalWidth)
+    const height = source.frame?.height ?? (isVideo ? media.videoHeight : media.naturalHeight)
+    if (!width || !height || (!source.frame && isVideo && media.readyState < 2)) continue
+    const input = { source: source.frame ?? media, width, height }
 
     const world = layerBounds(below, parent)
     const box = {
@@ -113,21 +122,21 @@ export function trackingRegion(
     const strokes = below.maskDisabled ? undefined : below.eraseStrokes
     context.save()
     if (parent) {
-      context.beginPath()
-      context.rect((parent.x - region.x) / pixelSize, (parent.y - region.y) / pixelSize,
-        parent.width / pixelSize, parent.height / pixelSize)
-      context.clip()
+      clipCorners(context, {
+        x: (parent.x - region.x) / pixelSize, y: (parent.y - region.y) / pixelSize,
+        width: parent.width / pixelSize, height: parent.height / pixelSize,
+      }, scaleRadius(parent.radius, 1 / pixelSize))
     }
     context.globalAlpha = below.opacity ?? 1
     context.globalCompositeOperation = below.blendMode === 'normal' ? 'source-over' : below.blendMode
     if (mask?.naturalWidth || strokes?.length) {
       scratch.clearRect(0, 0, rasterWidth, rasterHeight)
-      drawMedia(scratch, { source: media, width, height }, box, cover, visual)
+      drawMedia(scratch, input, box, cover, visual)
       const fit = fitLayerContent(box, width, height, cover, below.mediaCrop)
       applyLayerMask(scratch, fit, mask?.naturalWidth ? mask : undefined, strokes)
       context.drawImage(scratch.canvas, 0, 0)
     } else {
-      drawMedia(context, { source: media, width, height }, box, cover, visual)
+      drawMedia(context, input, box, cover, visual)
     }
     context.restore()
   }
@@ -140,6 +149,14 @@ export function trackingRegion(
     luminance[i] = (rgba[channel] * 0.299 + rgba[channel + 1] * 0.587 + rgba[channel + 2] * 0.114) * alpha
   }
   return luminance
+}
+
+export function templateFits(point: TrackingPivot, bounds: Bounds, pixelSize: number, template?: { dx: number; dy: number }) {
+  const x = point.x + (template?.dx ?? 0) * pixelSize
+  const y = point.y + (template?.dy ?? 0) * pixelSize
+  const margin = (RADIUS + 1) * pixelSize
+  return x - margin >= bounds.x && x + margin <= bounds.x + bounds.width &&
+    y - margin >= bounds.y && y + margin <= bounds.y + bounds.height
 }
 
 export function trackingTemplate(frame: Float32Array, dx: number, dy: number) {
@@ -172,7 +189,11 @@ export function trackingTemplate(frame: Float32Array, dx: number, dy: number) {
   return variance / patch.length >= 16 && texture >= 4 ? { patch, norm: Math.sqrt(variance), texture, dx, dy } : undefined
 }
 
-export function chooseTrackingTemplate(frame: Float32Array) {
+export function chooseTemplate(frame: Float32Array, usePivot = false) {
+  if (usePivot) {
+    const center = trackingTemplate(frame, 0, 0)
+    if (center) return center
+  }
   let best: ReturnType<typeof trackingTemplate>
   let score = 0
   for (const y of [-24, -12, 0, 12, 24]) {
@@ -231,3 +252,57 @@ export function trackingOffset(samples: TrackingSample[], frame: number): Tracki
   const fraction = (frame - time) / (next[0] - time)
   return { x: x + (next[1] - x) * fraction, y: y + (next[2] - y) * fraction, scale: scale + ((next[3] ?? 1) - scale) * fraction }
 }
+
+export function deletePoints(tracking: LayerTracking, times: Set<number>): LayerTracking {
+  const easing = tracking.easing && Object.fromEntries(Object.entries(tracking.easing).filter(([time]) => !times.has(Number(time))))
+  if (tracking.manual) {
+    const samples = tracking.samples.filter(([time]) => !times.has(time))
+    return samples.length === tracking.samples.length ? tracking : {
+      ...tracking, id: crypto.randomUUID(), samples, easing,
+      observations: tracking.observations?.filter((time) => !times.has(time)),
+    }
+  }
+  const observations = tracking.observations && new Set(tracking.observations)
+  const kept: TrackingSample[] = []
+  const intervals: [number, number][] = []
+  let start: number | undefined
+  for (const sample of tracking.samples) {
+    const [time] = sample
+    if (observations && !observations.has(time)) continue
+    if (times.has(time)) {
+      start ??= kept.at(-1)?.[0] ?? -Infinity
+    } else {
+      if (start !== undefined) intervals.push([start, time])
+      start = undefined
+      kept.push(sample)
+    }
+  }
+  if (start !== undefined) intervals.push([start, Infinity])
+  if (!intervals.length) return tracking
+  const id = crypto.randomUUID()
+  if (!kept.length) return { ...tracking, id, samples: [], observations: undefined, easing: undefined }
+
+  let index = 0
+  const samples = tracking.samples.map((sample): TrackingSample => {
+    const [time] = sample
+    while (index < intervals.length && time >= intervals[index][1]) index++
+    if (index >= intervals.length || time <= intervals[index][0]) return sample
+    const { x, y, scale } = trackingOffset(kept, Math.max(time, kept[0][0]))
+    return [time, x, y, scale ?? 1]
+  })
+  return { ...tracking, id, samples, easing, observations: kept.map(([time]) => time) }
+}
+
+export function readTrackingSettings(value: TrackingSettings | undefined): TrackingSettings {
+  const within = (value: number | undefined, min: number, max: number) =>
+    typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max ? value : undefined
+  return {
+    fps: within(value?.fps, 1, 120),
+    resolution: within(value?.resolution, 180, 1080),
+    positionWindow: within(value?.positionWindow, 3, 5),
+    scaleWindow: within(value?.scaleWindow, 5, 7),
+    leadFrames: Number.isInteger(value?.leadFrames) ? within(value?.leadFrames, 0, 2) : undefined,
+  }
+}
+
+export const TRACKING_DEFAULTS = { resolution: 540, positionWindow: 5, scaleWindow: 7, leadFrames: 0 }

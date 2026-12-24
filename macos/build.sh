@@ -36,7 +36,7 @@ plist "Set :CFBundleVersion $version"
 
 resources="$bundle/Contents/Resources"
 mkdir -p "$resources/app" "$resources/ru.lproj"
-cp macos/{main,preload,boardFolders}.cjs "$resources/app/"
+cp macos/{main,preload,boardFolders,boardDrag}.cjs "$resources/app/"
 cp macos/AppIcon.icns "$resources/electron.icns"
 sips -s format png -z 512 512 macos/AppIcon.icns --out "$resources/dock-icon.png" >/dev/null
 printf '{"name":"board-o-check","productName":"Board’o’Check","main":"main.cjs","version":"%s"}\n' "$version" > "$resources/app/package.json"

@@ -1,4 +1,4 @@
-export type BoardTool = 'select' | 'canvas' | 'smart-select' | 'eraser' | 'restore' | 'liquify'
+export type BoardTool = 'select' | 'canvas' | 'smart-select' | 'eraser' | 'restore' | 'liquify' | 'pen' | 'text'
 export const TOOL_SHORTCUTS: Record<BoardTool, string> = {
   select: 'V',
   canvas: 'F',
@@ -6,6 +6,8 @@ export const TOOL_SHORTCUTS: Record<BoardTool, string> = {
   eraser: 'E',
   restore: 'X',
   liquify: 'L',
+  pen: 'P',
+  text: 'T',
 }
 const TOOLS_BY_CODE = new Map(Object.entries(TOOL_SHORTCUTS).map(([tool, key]) => [`Key${key}`, tool as BoardTool]))
 

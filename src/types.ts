@@ -2,6 +2,8 @@ import type { EraseStroke } from './eraser'
 
 export type CanvasVariant = { id: string; name: string }
 
+export type TrimRange = [start: number, end: number]
+
 export type MediaCrop = { x: number; y: number; width: number; height: number }
 
 export type LayerVariantState = {
@@ -18,6 +20,8 @@ export type LayerVariants = {
   overrides: Record<string, Partial<LayerVariantState>>
 }
 
+export type Radius = number | [number, number, number, number]
+
 export type CanvasItem = {
   id: string
   name: string
@@ -26,6 +30,10 @@ export type CanvasItem = {
   width: number
   height: number
   blur?: number
+  radius?: Radius
+  hidden?: boolean
+  opacity?: number
+  blendMode?: BlendMode
   variants?: CanvasVariant[]
   activeVariantId?: string
   defaultVariantName?: string
@@ -57,22 +65,70 @@ export type LiquifyMesh = {
   offsets: [index: number, dx: number, dy: number][]
 }
 
-export type TrackingSample = [frame: number, x: number, y: number, scale?: number]
+export type TrackingPivot = { x: number; y: number }
+
+export type TrackSelection = Map<string, { trackingId: string; times: Set<number> }>
+
+export type TrackingSample = [time: number, x: number, y: number, scale?: number]
+
+export type TrackingSettings = {
+  fps?: number
+  resolution?: number
+  positionWindow?: number
+  scaleWindow?: number
+  leadFrames?: number
+}
 
 export type LayerTracking = {
   id: string
   samples: TrackingSample[]
-  version?: 2
+  observations?: number[]
+  easing?: Record<number, 'both'>
+  pivot?: TrackingPivot
+  version?: 2 | 3
+  settings?: TrackingSettings
+  sourceFps?: number
+  clockId?: string
+  manual?: true
+  recording?: true
   ground?: boolean
   exclude?: string[]
+}
+
+export type Point = { x: number; y: number }
+
+export type PathNode = { at: Point; incoming?: Point; outgoing?: Point; split?: boolean }
+
+export type VectorPath = {
+  nodes: PathNode[]
+  closed: boolean
+  width: number
+  height: number
+  stroke: string
+  weight: number
+  fill?: string
+}
+
+export type TextBlock = {
+  value: string
+  size: number
+  family: 'Arial' | 'Georgia' | 'Courier New'
+  color: string
+  bold: boolean
+  align: 'left' | 'center' | 'right'
 }
 
 export type LayerItem = {
   id: string
   mediaId?: string
   canvasId: string | null
-  kind: 'image' | 'video'
-  mediaFit?: 'contain'
+  kind: 'image' | 'video' | 'vector' | 'text'
+  text?: TextBlock
+  vector?: VectorPath
+  videoRange?: TrimRange
+  videoOffset?: number
+  videoMuted?: boolean
+  mediaFit?: 'contain' | 'cover'
   mediaCrop?: MediaCrop
   name: string
   x: number
@@ -88,6 +144,7 @@ export type LayerItem = {
   liquifyMesh?: LiquifyMesh
   hidden?: boolean
   blur?: number
+  radius?: Radius
   variantStates?: LayerVariants
 }
 
@@ -112,5 +169,4 @@ export type Dimension = 'width' | 'height'
 
 export type Editing = {
   id: string
-  where: 'sidebar' | 'canvas'
 } | null

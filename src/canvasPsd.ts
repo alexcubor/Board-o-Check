@@ -1,3 +1,4 @@
+import { maskCorners } from './corners'
 import { readPsd, writePsd, type Layer, type LayerMaskData, type LinkedFile, type PixelData, type PlacedLayer } from 'ag-psd'
 import { drawMedia, encodePng } from './exportPng'
 import { layerRasterBox, layerUsesCoverFit } from './geometry'
@@ -29,7 +30,7 @@ export function psdLayerAssets(layer: LayerItem) {
 }
 
 export function psdSignature(canvas: CanvasItem, layers: LayerItem[]) {
-  return JSON.stringify([canvas.width, canvas.height, canvas.blur, layers.map((layer) => ({
+  return JSON.stringify([canvas.width, canvas.height, canvas.blur, canvas.radius, layers.map((layer) => ({
     ...layer,
     tracking: undefined,
     variantStates: undefined,
@@ -168,6 +169,7 @@ export async function writeCanvasPsd(
     }
     if (archive.length) children.unshift({ id: SOURCE_GROUP_ID, name: SOURCE_GROUP, hidden: true, opened: false, children: archive })
 
+    if (canvas.radius) maskCorners(composite, canvas.radius)
     const buffer = writePsd({ width, height, children, linkedFiles, imageData: composite.getImageData(0, 0, width, height) },
       { noBackground: true })
     return { blob: new Blob([buffer], { type: 'image/vnd.adobe.photoshop' }),

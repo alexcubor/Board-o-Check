@@ -1,3 +1,7 @@
+import { readText } from './text'
+import { readVector } from './vector'
+import { readRadius } from './corners'
+import { readTrackingSettings } from './layerTracking'
 import { readEraseStrokes } from './eraser'
 import { isBlendMode, type BlendMode, type CanvasItem, type CanvasVariant, type LayerItem, type LayerTracking, type TrackingSample, type LayerVariants, type LayerVariantState, type MediaCrop } from './types'
 
@@ -45,6 +49,10 @@ export function readCanvas(value: unknown): CanvasItem | null {
   return {
     ...value,
     blur: readBlur(value.blur),
+    radius: readRadius(value.radius),
+    hidden: value.hidden === true || undefined,
+    opacity: Number.isFinite(value.opacity) ? Math.min(1, Math.max(0, value.opacity!)) : undefined,
+    blendMode: isBlendMode(value.blendMode) ? value.blendMode : undefined,
     variants: variants.size ? [...variants.values()] : undefined,
     activeVariantId: value.activeVariantId && variants.has(value.activeVariantId) ? value.activeVariantId : undefined,
     defaultVariantName: typeof value.defaultVariantName === 'string' ? value.defaultVariantName.trim() || undefined : undefined,
@@ -123,12 +131,34 @@ function readLiquifyMesh(value: unknown): LayerItem['liquifyMesh'] {
 
 function readTracking(value: unknown): LayerTracking | undefined {
   if (!value || typeof value !== 'object') return
-  const { id, samples, version, ground, exclude } = value as LayerTracking
+  const { id, samples, observations, easing, pivot, version, ground, exclude, settings, sourceFps, clockId, manual, recording } = value as LayerTracking
   if (typeof id !== 'string' || !Array.isArray(samples)) return
-  const valid = samples.filter((sample, index) => Array.isArray(sample) && (sample.length === 3 || sample.length === 4 && typeof sample[3] === 'number' && sample[3] > 0) &&
-    sample.every(Number.isFinite) && Number.isSafeInteger(sample[0]) && sample[0] >= 0 &&
-    (index === 0 || !Array.isArray(samples[index - 1]) || sample[0] > samples[index - 1][0])) as TrackingSample[]
-  return { id, samples: valid, version: version === 2 ? 2 : undefined, ground: ground === true ? true : undefined, exclude: Array.isArray(exclude) ? exclude.filter((item) => typeof item === 'string') : undefined }
+  const valid: TrackingSample[] = []
+  for (const sample of samples) {
+    if (!Array.isArray(sample) || (sample.length !== 3 && sample.length !== 4) ||
+      !sample.every(Number.isFinite) || (sample.length === 4 && !((sample[3] ?? 0) > 0)) ||
+      (version !== 3 && !Number.isSafeInteger(sample[0])) || sample[0] < 0 ||
+      sample[0] <= (valid.at(-1)?.[0] ?? -1)) continue
+    valid.push(sample)
+  }
+  const keys = new Set(Array.isArray(observations) ? observations : valid.map(([time]) => time))
+  const curves = easing && typeof easing === 'object' && Object.entries<unknown>(easing).flatMap(([time, mode]) =>
+    keys.has(Number(time)) && (mode === 'in' || mode === 'out' || mode === 'both') ? [[time, 'both'] as const] : [])
+  return {
+    id, samples: valid,
+    easing: curves && curves.length ? Object.fromEntries(curves) : undefined,
+    pivot: pivot && Number.isFinite(pivot.x) && Number.isFinite(pivot.y) &&
+      pivot.x >= 0 && pivot.x <= 1 && pivot.y >= 0 && pivot.y <= 1 ? { x: pivot.x, y: pivot.y } : undefined,
+    observations: Array.isArray(observations) ? observations.filter((time) => Number.isFinite(time) && time >= 0) : undefined,
+    manual: manual === true ? true : undefined,
+    recording: recording === true ? true : undefined,
+    version: version === 3 || version === 2 ? version : undefined,
+    ground: ground === true ? true : undefined,
+    exclude: Array.isArray(exclude) ? exclude.filter((item) => typeof item === 'string') : undefined,
+    settings: settings && typeof settings === 'object' ? readTrackingSettings(settings) : undefined,
+    sourceFps: typeof sourceFps === 'number' && Number.isFinite(sourceFps) && sourceFps > 0 ? sourceFps : undefined,
+    clockId: typeof clockId === 'string' ? clockId : undefined,
+  }
 }
 
 export function readLayer(value: unknown): LayerItem | null {
@@ -152,14 +182,25 @@ export function readLayer(value: unknown): LayerItem | null {
   ) {
     return null
   }
-  const kind = item.kind === 'image' || item.kind === 'video' ? item.kind : 'video'
+  const kind = item.kind === 'image' || item.kind === 'vector' || item.kind === 'text' ? item.kind : 'video'
+  const text = kind === 'text' ? readText(item.text) : undefined
+  if (kind === 'text' && !text) return null
+  const vector = kind === 'vector' ? readVector(item.vector) : undefined
+  if (kind === 'vector' && !vector) return null
   const blendMode: BlendMode = isBlendMode(item.blendMode) ? item.blendMode : 'normal'
   const mediaId = typeof item.mediaId === 'string' ? item.mediaId : undefined
   const hidden = item.hidden === true ? true : undefined
+  const range = item.videoRange
+  const videoRange = kind === 'video' && Array.isArray(range) && range.length === 2 &&
+    range.every(Number.isFinite) && range[0] >= 0 && range[1] > range[0] ? range : undefined
+  const offset = Number(item.videoOffset)
+  const videoOffset = videoRange && Number.isFinite(offset) && offset >= -videoRange[0] ? offset || undefined : undefined
   return {
-    id, mediaId, canvasId, kind, name, x, y, width, height, blendMode, hidden, blur: readBlur(item.blur),
+    id, mediaId, canvasId, kind, vector, text, name, x, y, width, height, blendMode, hidden, videoRange, videoOffset,
+    videoMuted: (kind === 'video' && item.videoMuted === true) || undefined, blur: readBlur(item.blur),
+    radius: readRadius(item.radius),
     variantStates: canvasId === null ? undefined : readLayerVariants(item.variantStates),
-    mediaFit: item.mediaFit === 'contain' ? 'contain' : undefined,
+    mediaFit: item.mediaFit === 'contain' || item.mediaFit === 'cover' ? item.mediaFit : undefined,
     mediaCrop: readMediaCrop(item.mediaCrop),
     opacity: typeof item.opacity === 'number' && Number.isFinite(item.opacity)
       ? Math.min(1, Math.max(0, item.opacity)) : undefined,

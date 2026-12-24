@@ -10,13 +10,14 @@ type Props = {
   minimum?: number
   unit?: 'px' | '%'
   step?: number
+  mixed?: boolean
   onPreview?: (value: number | null) => void
   onCommit: (value: number) => void
 }
 
-type Drag = { pointerId: number; lastX: number; value: number }
+type Drag = { pointerId: number; lastX: number; value: number; moved?: boolean }
 
-export function ScrubSlider({ label, value, maximum, minimum = 0, unit = 'px', step, onPreview, onCommit }: Props) {
+export function ScrubSlider({ label, value, maximum, minimum = 0, unit = 'px', step, mixed = false, onPreview, onCommit }: Props) {
   const [draft, setDraft] = useState<number | null>(null)
   const [editing, setEditing] = useState(false)
   const drag = useRef<Drag | null>(null)
@@ -24,7 +25,8 @@ export function ScrubSlider({ label, value, maximum, minimum = 0, unit = 'px', s
   const preview = useRef(onPreview)
   preview.current = onPreview
   const displayed = draft ?? value
-  const formatted = formatPixels(displayed) + (unit === '%' ? '%' : ' px')
+  const different = mixed && draft === null
+  const formatted = different ? '—' : formatPixels(displayed) + (unit === '%' ? '%' : ' px')
   const snap = (next: number) => step ? clamp(minimum + Math.round((next - minimum) / step) * step, minimum, maximum) : next
 
   useEffect(() => {
@@ -47,8 +49,10 @@ export function ScrubSlider({ label, value, maximum, minimum = 0, unit = 'px', s
     const current = drag.current
     if (!current || event.pointerId !== current.pointerId) return
     const next = clamp(current.value + event.clientX - current.lastX, minimum, maximum)
+    if (current.lastX === event.clientX) return
     current.lastX = event.clientX
-    if (current.value === next) return
+    current.moved = true
+    if (current.value === next && !mixed) return
     current.value = next
     setDraft(snap(next))
     onPreview?.(snap(next))
@@ -61,7 +65,7 @@ export function ScrubSlider({ label, value, maximum, minimum = 0, unit = 'px', s
     setDraft(null)
     onPreview?.(null)
     const next = snap(current.value)
-    if (!cancelled && next !== value) onCommit(next)
+    if (!cancelled && (next !== value || (mixed && current.moved))) onCommit(next)
   }
 
   if (editing) {
@@ -69,7 +73,8 @@ export function ScrubSlider({ label, value, maximum, minimum = 0, unit = 'px', s
       <div className="scrub-slider-editor" ref={editor} onBlur={() => setEditing(false)}>
         <PixelField
           label={label}
-          value={value}
+          value={mixed ? undefined : value}
+          placeholder={mixed ? '—' : undefined}
           className="property-input"
           min={minimum}
           onCommit={(next) => onCommit(snap(Math.min(next, maximum)))}
@@ -89,7 +94,7 @@ export function ScrubSlider({ label, value, maximum, minimum = 0, unit = 'px', s
         step={step ?? 0.1}
         value={displayed}
         aria-label={unit === '%' ? label : `${label}, ${strings.pixels}`}
-        aria-valuetext={formatted}
+        aria-valuetext={different ? strings.mixedValues : formatted}
         onChange={(event) => {
           if (!drag.current) onCommit(event.currentTarget.valueAsNumber)
         }}

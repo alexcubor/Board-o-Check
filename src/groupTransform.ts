@@ -73,7 +73,7 @@ export function scaleSelectionGroup(group: SelectionGroup, box: Bounds) {
   const layers = new Map(group.layers.map(({ layer, parent }) => {
     const resized = scale(worldBounds(layer, parent))
     const offset = parent && (canvases.get(parent.id) ?? parent)
-    return [layer.id, { ...resized, x: resized.x - (offset?.x ?? 0), y: resized.y - (offset?.y ?? 0) }]
+    return [layer.id, { ...resized, mediaFit: layer.mediaFit, x: resized.x - (offset?.x ?? 0), y: resized.y - (offset?.y ?? 0) }]
   }))
   return { canvases, layers }
 }

@@ -9,14 +9,17 @@ export function formatPixels(value: number) {
 
 type PixelFieldProps = {
   label: string
-  value: number
+  value?: number
+  placeholder?: string
   className: string
   fit?: boolean
+  autoFocus?: boolean
+  onFinish?: () => void
   min?: number
   onCommit: (value: number) => void
 }
 
-export function PixelField({ label, value, className, fit, min, onCommit }: PixelFieldProps) {
+export function PixelField({ label, value, placeholder, className, fit, min, autoFocus, onFinish, onCommit }: PixelFieldProps) {
   function commit(text: string) {
     const raw = text.trim()
     if (!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(raw)) return
@@ -27,10 +30,13 @@ export function PixelField({ label, value, className, fit, min, onCommit }: Pixe
   return (
     <EditField
       label={`${label}, ${strings.pixels}`}
-      value={formatPixels(value)}
+      value={value === undefined ? '' : formatPixels(value)}
+      placeholder={placeholder}
       className={className}
       inputMode="decimal"
       fit={fit}
+      autoFocus={autoFocus}
+      onFinish={onFinish}
       onCommit={commit}
     />
   )

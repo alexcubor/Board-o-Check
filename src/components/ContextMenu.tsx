@@ -1,14 +1,13 @@
 import { useEffect, useRef } from 'react'
-import { strings } from '../i18n'
 
 type Props = {
   x: number
   y: number
   onClose: () => void
-  onSelectPixels: () => void
+  items: { id: string; label: string; action: () => void }[]
 }
 
-export function LayerContextMenu({ x, y, onClose, onSelectPixels }: Props) {
+export function ContextMenu({ x, y, onClose, items }: Props) {
   const menu = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -30,10 +29,14 @@ export function LayerContextMenu({ x, y, onClose, onSelectPixels }: Props) {
     }
   }, [onClose])
 
+  const width = items.length > 1 ? 190 : 152
+  const height = Math.min(items.length * 23 + 8, 240)
   return (
-    <div className="layer-context-menu" role="menu" ref={menu}
-      style={{ left: Math.max(0, Math.min(x, window.innerWidth - 152)), top: Math.max(0, Math.min(y, window.innerHeight - 32)) }}>
-      <button type="button" role="menuitem" onClick={onSelectPixels}>{strings.selectLayerPixels}</button>
+    <div className="board-context-menu" role="menu" ref={menu}
+      style={{ width, left: Math.max(0, Math.min(x, window.innerWidth - width)), top: Math.max(0, Math.min(y, window.innerHeight - height)) }}>
+      {items.map(({ id, label, action }) => (
+        <button key={id} type="button" role="menuitem" title={label} onClick={action}>{label}</button>
+      ))}
     </div>
   )
 }

@@ -8,6 +8,7 @@ const VIDEO_EXT = /\.(mp4|m4v|webm|ogg|ogv|mov|mkv|avi|mpeg|mpg|3gp)$/i
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i
 
 export function layerAssetIds(layer: LayerItem) {
+  if (layer.kind === 'vector' || layer.kind === 'text') return []
   const ids = [layer.mediaId ?? layer.id, layer.pixelMaskId, layer.liquifyMesh?.sourceMediaId, layer.liquifyMesh?.sourcePixelMaskId]
   return [...new Set(ids.filter((id) => id !== undefined))]
 }

@@ -1,8 +1,10 @@
+import { clipCorners, maskCorners, scaleRadius } from './corners'
 import { canvasVariantChoices, switchCanvasVariant } from './canvasVariants'
 import { fitLayerContent, layerRasterBox, layerUsesCoverFit, trackedBounds, type Bounds } from './geometry'
 import { strings } from './i18n'
-import { applyLayerMask, LayerRasterError, loadMedia, loadPixelMask, surface, type RasterSources } from './layerRaster'
+import { applyLayerMask, LayerRasterError, loadMedia, loadPixelMask, surface, type Media, type RasterSources } from './layerRaster'
 import type { BoardDocument, CanvasItem, LayerItem } from './types'
+import { inRange } from './videoFrames'
 
 export class PngExportError extends LayerRasterError {}
 
@@ -20,15 +22,13 @@ type ExportPickers = Window & {
 
 export function drawMedia(
   context: CanvasRenderingContext2D, media: Awaited<ReturnType<typeof loadMedia>>,
-  box: Bounds, cover: boolean, { blur = 0, mediaCrop }: LayerItem,
+  box: Bounds, cover: boolean, { blur = 0, mediaCrop, radius, width: layerWidth }: LayerItem,
 ) {
   const fit = fitLayerContent(box, media.width, media.height, cover, mediaCrop)
   context.save()
   context.filter = blur > 0 ? `blur(${blur}px)` : 'none'
+  if (mediaCrop || radius) clipCorners(context, box, scaleRadius(radius, box.width / layerWidth))
   if (mediaCrop) {
-    context.beginPath()
-    context.rect(box.x, box.y, box.width, box.height)
-    context.clip()
     context.drawImage(media.source, fit.x, fit.y, fit.width, fit.height)
   } else if (cover) {
     const width = box.width / fit.scale
@@ -47,10 +47,17 @@ async function drawLayer(
   source: RasterSources, isolated: boolean,
 ) {
   const media = await loadMedia(layer, source)
+  const mask = layer.maskDisabled ? undefined : await loadPixelMask(layer, source)
+  paintLayer(output, layer, box, cover, media, mask, isolated)
+}
+
+export function paintLayer(
+  output: CanvasRenderingContext2D, layer: LayerItem, box: Bounds, cover: boolean,
+  media: Media, mask?: HTMLImageElement, isolated = false,
+) {
   output.save()
   output.globalAlpha = layer.opacity ?? 1
   if (!isolated && layer.blendMode !== 'normal') output.globalCompositeOperation = layer.blendMode
-  const mask = layer.maskDisabled ? undefined : await loadPixelMask(layer, source)
   const strokes = layer.maskDisabled ? undefined : layer.eraseStrokes
   if (strokes?.length || mask) {
     const local = surface(box.width, box.height)
@@ -86,8 +93,14 @@ export async function renderPng(item: CanvasItem | LayerItem, doc: BoardDocument
     output.fillRect(0, 0, width, height)
     const padding = Math.ceil(3 * (item.blur ?? 0))
     const content = padding ? surface(width + 2 * padding, height + 2 * padding) : output
+    const owner = CSS.escape(item.id)
+    const shown = source.viewport?.querySelector<HTMLElement>(
+      `.frame-anchor[data-id="${owner}"] .frame-preview[data-frame-time]`,
+    )?.dataset.frameTime ?? source.viewport?.querySelector<HTMLElement>(
+      `.playback-transport[data-owner-id="${owner}"]`,
+    )?.dataset.playhead
     for (const layer of doc.layers) {
-      if (layer.canvasId !== item.id || layer.hidden) continue
+      if (layer.canvasId !== item.id || layer.hidden || !inRange(layer.videoRange, Number(shown ?? 0))) continue
       const { left, top, width, height } = layerRasterBox(visiblePosition(layer, source))
       await drawLayer(content, layer, { x: left + padding, y: top + padding, width, height },
         layerUsesCoverFit(layer, item), source, false)
@@ -97,6 +110,7 @@ export async function renderPng(item: CanvasItem | LayerItem, doc: BoardDocument
       output.drawImage(content.canvas, -padding, -padding)
       content.canvas.width = 0
     }
+    if (item.radius) maskCorners(output, item.radius)
   }
 
   return encodePng(output, strings.exportFailed)
@@ -141,11 +155,7 @@ export async function renderMergedLayers(layers: LayerItem[], canvases: CanvasIt
   try {
     for (const { layer, parent, clip, box } of entries) {
       output.save()
-      if (clip) {
-        output.beginPath()
-        output.rect(clip.x - x, clip.y - y, clip.width, clip.height)
-        output.clip()
-      }
+      if (clip) clipCorners(output, { ...clip, x: clip.x - x, y: clip.y - y }, clip.radius)
       await drawLayer(output, layer, { ...box, x: box.x - x, y: box.y - y },
         Boolean(parent && layerUsesCoverFit(layer, parent)), source, false)
       output.restore()
