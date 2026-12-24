@@ -78,6 +78,7 @@ function visiblePosition(layer: LayerItem, source: RasterSources) {
   return { ...layer, ...trackedBounds(layer, {
     x: Number(element?.dataset.trackingX ?? 0), y: Number(element?.dataset.trackingY ?? 0),
     scale: Number(element?.dataset.trackingScale ?? 1),
+    scaleY: Number(element?.dataset.trackingScaleY ?? element?.dataset.trackingScale ?? 1),
   }) }
 }
 

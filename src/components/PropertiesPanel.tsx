@@ -1,13 +1,15 @@
 import { ColorButton } from '../picker/ColorPicker'
-import { fonts, textStyle, type TextEdit } from '../text'
-import { PixelField } from './PixelField'
-import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { fontFamily, fontWeight, systemFonts, textFrame, textStyle, type TextEdit } from '../text'
+import { ChoiceMenu } from './BlendMenu'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { clamp } from '../geometry'
 import { canvasVariantChoices } from '../canvasVariants'
 import { LayerRasterError } from '../layerRaster'
-import { strings } from '../i18n'
+import { language, strings } from '../i18n'
+import { contours, pathBox, type ColorPreview, type Paint } from '../vector'
 import { TRACKING_DEFAULTS } from '../layerTracking'
-import type { CanvasItem, LayerItem, TextBlock, TrackingSettings } from '../types'
+import type { CanvasItem, FontFaceInfo, LayerItem, TextBlock, TrackingSettings } from '../types'
+import { LockIcon, VisibilityIcon } from './VisibilityIcon'
 import { NameField } from './NameField'
 import { ScrubSlider } from './ScrubSlider'
 
@@ -15,14 +17,20 @@ type Props = {
   selectionCount: number
   selectedLayers: LayerItem[]
   canvasLayers: LayerItem[]
+  onLock: (ids: string[], locked: boolean) => void
+  onVisibility: (ids: string[], visible: boolean) => void
   onHoverLayer: (id?: string) => void
   onSelectLayers: (ids: string[]) => void
   item: CanvasItem | LayerItem | undefined
-  colorPreview?: { id: string; color: string }
-  onColorPreview: (preview?: { id: string; color: string }) => void
+  colorPreview?: ColorPreview
+  onColorPreview: (preview?: ColorPreview) => void
   onText: (edit: TextEdit) => void
+  onTextPreview: (layer?: LayerItem) => void
+  onPaint: (id: string, paint: Paint, color: string) => void
+  onWeight: (id: string, value: number | null, preview: boolean) => void
   onExport: (item: CanvasItem | LayerItem) => Promise<number>
   timelineOpen: boolean
+  keyActive: boolean
   onTimeline: (layerId: string) => void
   onAddVariant: (canvasId: string) => void
   onSelectVariant: (canvasId: string, variantId?: string) => void
@@ -31,6 +39,7 @@ type Props = {
   onPreviewBlur: (id: string, blur: number | null) => void
   onTrack: (ids: string[]) => void
   onAnimation: (id: string) => void
+  onKey: (id: string) => void
   onTracking: (ids: string[], action: 'enable' | 'remove' | 'cancel') => void
   onTrackingSettings: (ids: string[], patch: TrackingSettings) => void
   trackingProgress?: number
@@ -38,6 +47,7 @@ type Props = {
 }
 
 const WIDTH_KEY = 'board:properties-width'
+const SPLIT_KEY = 'board:properties-split'
 const MIN_WIDTH = 168
 const MAX_WIDTH = 520
 
@@ -47,15 +57,23 @@ function savedWidth() {
 }
 
 export function PropertiesPanel({
-  item, selectionCount, selectedLayers, canvasLayers, onHoverLayer, onSelectLayers, colorPreview, onColorPreview, onText, onExport, timelineOpen, onTimeline, onAddVariant, onSelectVariant, onRenameVariant,
-  onBlurChange, onPreviewBlur, onTrack, onAnimation, onTracking, onTrackingSettings, trackingProgress, sourceFps,
+  item, selectionCount, selectedLayers, canvasLayers, onLock, onVisibility, onHoverLayer, onSelectLayers, colorPreview, onColorPreview, onText, onTextPreview, onPaint, onWeight, onExport, timelineOpen, keyActive, onTimeline, onAddVariant, onSelectVariant, onRenameVariant,
+  onBlurChange, onPreviewBlur, onTrack, onAnimation, onKey, onTracking, onTrackingSettings, trackingProgress, sourceFps,
 }: Props) {
   const trackingControls = { onTrack, onTracking, onTrackingSettings, trackingProgress, sourceFps }
   const layer = item && 'canvasId' in item ? item : undefined
-  const trackingLayers = selectedLayers.filter(({ kind }) => kind !== 'vector' && kind !== 'text')
+  const trackingLayers = selectedLayers.filter(({ kind, locked }) => !locked && kind !== 'vector' && kind !== 'text')
   const canvas = item && !('canvasId' in item) ? item : undefined
 
   const [preferredWidth, setWidth] = useState(savedWidth)
+  const [split, setSplit] = useState(() => {
+    const saved = Number(localStorage.getItem(SPLIT_KEY))
+    return saved > 0 && saved < 100 ? saved : 65
+  })
+  const divider = useRef<AbortController | null>(null)
+  useEffect(() => () => divider.current?.abort(), [])
+  const showLayers = canvasLayers.length > 0
+  const showSplit = showLayers && !layer?.locked
   const drag = useRef<{ x: number; width: number; current: number } | null>(null)
   const limit = () => Math.min(MAX_WIDTH, Math.floor(window.innerWidth * .45))
   const width = Math.min(preferredWidth, Math.max(MIN_WIDTH, limit()))
@@ -64,7 +82,14 @@ export function PropertiesPanel({
   const exportResult = result?.id === item?.id ? result : undefined
   const exportLabel = exporting ? strings.exportingPng : canvas?.variants?.length ? strings.exportVariantsPng : strings.exportPng
 
-  if (!item && selectionCount < 2) return null
+  if (canvas?.locked || (!item && selectionCount < 2) || (layer?.locked && !canvasLayers.length)) return null
+
+  function resizeSplit(position: number, height: number) {
+    const minimum = Math.min(50, 8000 / height)
+    const next = clamp(position, minimum, 100 - minimum)
+    setSplit(next)
+    localStorage.setItem(SPLIT_KEY, String(next))
+  }
 
   async function exportSelection() {
     if (!item || exporting) return
@@ -84,7 +109,7 @@ export function PropertiesPanel({
   }
 
   return (
-    <aside className="properties-panel" aria-label={strings.properties} style={{ '--right-width': `${preferredWidth}px` } as CSSProperties}>
+    <aside className="properties-panel" aria-label={strings.properties} style={{ '--right-width': `${preferredWidth}px`, '--layers-height': `${100 - split}%` } as CSSProperties}>
       <div className="properties-resize" role="separator" aria-orientation="vertical" aria-label={strings.propertiesWidth}
         aria-valuemin={MIN_WIDTH} aria-valuemax={Math.max(MIN_WIDTH, limit())} aria-valuenow={width} tabIndex={0}
         onPointerDown={(event) => {
@@ -112,7 +137,7 @@ export function PropertiesPanel({
           setWidth(next)
           localStorage.setItem(WIDTH_KEY, String(next))
         }} />
-      <div className="properties-content">
+      {!layer?.locked && <div className="properties-content">
         {selectionCount > 1 ? (
           <>
             <p className="empty-side">{strings.selectionCount(selectionCount)}</p>
@@ -132,7 +157,28 @@ export function PropertiesPanel({
                 />
               )}
 
-              {layer?.text && <TextFields layer={layer} onText={onText} onColorPreview={onColorPreview}
+              {layer?.vector && (['fill', 'stroke'] as const).map((paint) => {
+                const value = contours(layer.vector!).find((part) => part[paint])?.[paint] ?? '#00000000'
+                const vector = layer.vector!
+                const scale = pathBox(layer, layer).width / vector.width
+                const weight = vector.weight * scale
+                return <div key={paint} className="vector-fill">
+                  {paint === 'stroke' ? <div className="blur-field">
+                    <ScrubSlider label={strings.stroke} value={weight}
+                      minimum={contours(vector).every((part) => part.fill) ? 0 : 0.1}
+                      maximum={Math.max(100, weight)} step={0.1}
+                      mixed={vector.contours?.some((part) => part.weight !== vector.weight)}
+                      onPreview={(value) => onWeight(layer.id, value, true)}
+                      onCommit={(value) => onWeight(layer.id, value, false)} />
+                    <span className="blur-label" aria-hidden="true">{strings.stroke}</span>
+                  </div> : <span>{strings.fill}</span>}
+                  <ColorButton label={strings[paint]} value={value}
+                    preview={colorPreview?.id === layer.id && colorPreview.paint === paint ? colorPreview.color : undefined}
+                    onPreview={(color) => onColorPreview(color ? { id: layer.id, paint, color } : undefined)}
+                    onCommit={(color) => onPaint(layer.id, paint, color)} />
+                </div>
+              })}
+              {layer?.text && <TextFields layer={layer} onText={onText} onTextPreview={onTextPreview} onColorPreview={onColorPreview}
                 preview={colorPreview?.id === layer.id ? colorPreview.color : undefined} />}
               <div className="blur-field">
                 <ScrubSlider
@@ -150,8 +196,15 @@ export function PropertiesPanel({
               )}
               {layer && layer.kind !== 'vector' && layer.kind !== 'text' && <TrackingControls layers={[layer]} {...trackingControls} />}
               {layer && layer.canvasId !== null && (
-                <button type="button" className="property-button timeline-button" aria-pressed={timelineOpen}
-                  onClick={() => onTimeline(layer.id)}>{strings.timeline}</button>
+                <div className="timeline-button" data-open={timelineOpen || undefined}>
+                  <button type="button" aria-pressed={timelineOpen} onClick={() => onTimeline(layer.id)}>{strings.timeline}</button>
+                  <button type="button" className="timeline-key" data-active={keyActive || undefined} aria-label={strings.addKey}
+                    disabled={trackingProgress !== undefined} onClick={() => onKey(layer.id)}>
+                    <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                      <path d="M7 1.5 12.5 7 7 12.5 1.5 7Z" fill="currentColor" />
+                    </svg>
+                  </button>
+                </div>
               )}
               <div className="property-export">
                 <button type="button" className="property-button" disabled={exporting}
@@ -166,14 +219,44 @@ export function PropertiesPanel({
             </div>
           </>
         ) : null}
-      </div>
-      {canvasLayers.length > 0 && <LayerList key={canvasLayers[0].canvasId} layers={canvasLayers}
-        selected={selectedLayers} primary={layer?.id} onSelect={onSelectLayers} onHover={onHoverLayer} />}
+      </div>}
+      {showSplit && <div className="properties-divider" role="separator" aria-orientation="horizontal"
+        aria-label={strings.layers} aria-valuenow={Math.round(split)} tabIndex={0}
+        onPointerDown={(event) => {
+          if (event.button !== 0 || divider.current) return
+          const height = event.currentTarget.parentElement!.clientHeight
+          const start = event.currentTarget.offsetTop
+          const y = event.clientY
+          const pointer = event.pointerId
+          const controller = new AbortController()
+          divider.current = controller
+          const { signal } = controller
+          const finish = () => {
+            controller.abort()
+            divider.current = null
+          }
+          window.addEventListener('pointermove', (move) => {
+            if (move.pointerId === pointer) resizeSplit((start + move.clientY - y) * 100 / height, height)
+          }, { signal })
+          window.addEventListener('pointerup', finish, { signal })
+          window.addEventListener('pointercancel', finish, { signal })
+          window.addEventListener('blur', finish, { signal })
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+          event.preventDefault()
+          event.stopPropagation()
+          const height = event.currentTarget.parentElement!.clientHeight
+          resizeSplit((event.currentTarget.offsetTop + (event.key === 'ArrowUp' ? -12 : 12)) * 100 / height, height)
+        }} />}
+      {showLayers && <LayerList key={canvasLayers[0].canvasId} layers={canvasLayers}
+        selected={selectedLayers} primary={layer?.id} onSelect={onSelectLayers} onHover={onHoverLayer}
+        onLock={onLock} onVisibility={onVisibility} />}
     </aside>
   )
 }
 
-function LayerList({ layers, selected, primary, onSelect, onHover }: {
+function LayerList({ layers, selected, primary, onSelect, onHover, onLock, onVisibility }: Pick<Props, 'onLock' | 'onVisibility'> & {
   onHover: Props['onHoverLayer']
   layers: LayerItem[]
   selected: LayerItem[]
@@ -216,46 +299,145 @@ function LayerList({ layers, selected, primary, onSelect, onHover }: {
   return <section className="properties-layers" aria-label={strings.layers}>
     <h3>{strings.layers}</h3>
     <div className="properties-list">
-      {rows.map(({ id, name, hidden }) => (
-        <button type="button" key={id} ref={primary === id ? active : undefined}
-          aria-pressed={ids.has(id)} data-hidden={hidden || undefined} title={name}
-          onPointerEnter={(event) => { if (event.pointerType !== 'touch') onHover(id) }}
-          onPointerLeave={() => onHover()}
-          onClick={(event) => select(id, event.shiftKey, event.ctrlKey || event.metaKey)}>{name}</button>
+      {rows.map(({ id, name, hidden, locked }) => (
+        <div key={id} className="properties-layer" data-selected={ids.has(id) || undefined}
+          data-hidden={hidden || undefined} onPointerEnter={(event) => { if (event.pointerType !== 'touch') onHover(id) }}
+          onPointerLeave={() => onHover()}>
+          <button type="button" className="properties-name" ref={primary === id ? active : undefined}
+            aria-pressed={ids.has(id)} onClick={(event) => select(id, event.shiftKey, event.ctrlKey || event.metaKey)}>
+            {name}
+          </button>
+          <button type="button" aria-label={hidden ? strings.showLayer(name) : strings.hideLayer(name)}
+            aria-pressed={!hidden} onClick={() => onVisibility([id], Boolean(hidden))}>
+            <VisibilityIcon hidden={Boolean(hidden)} />
+          </button>
+          <button type="button" aria-label={locked ? strings.unlockLayer : strings.lockLayer}
+            aria-pressed={Boolean(locked)} onClick={() => onLock([id], !locked)}>
+            <LockIcon locked={Boolean(locked)} />
+          </button>
+        </div>
       ))}
     </div>
   </section>
 }
 
-function TextFields({ layer, onText, preview, onColorPreview }: {
+function TextFields({ layer, onText, preview, onColorPreview, onTextPreview }: {
   layer: LayerItem
-  onText: Props['onText']
   preview?: string
-  onColorPreview: Props['onColorPreview']
-}) {
+} & Pick<Props, 'onText' | 'onColorPreview' | 'onTextPreview'>) {
   const text = textStyle(layer)
+  const [fonts, setFonts] = useState<Awaited<ReturnType<typeof systemFonts>>>()
+  const [filtered, setFiltered] = useState(false)
+  const choices = filtered ? fonts?.supported ?? [] : fonts?.names ?? [text.family]
+  const [fontError, setFontError] = useState(false)
+  const request = useRef(0)
+  const loadFonts = useCallback(async () => {
+    const id = ++request.current
+    try {
+      const list = await systemFonts()
+      if (id !== request.current) return
+      setFonts(list)
+      setFontError(false)
+    } catch {
+      if (id === request.current) setFontError(true)
+    }
+  }, [])
+
+  useEffect(() => {
+    const desktop = window.boardDesktopWindow
+    if (!desktop) return
+    void loadFonts()
+    const stop = desktop.onFontsChanged(loadFonts)
+    window.addEventListener('focus', loadFonts)
+    return () => {
+      stop()
+      window.removeEventListener('focus', loadFonts)
+    }
+  }, [loadFonts])
+
+  const faces = fonts?.faces?.[text.family] ?? []
+  const currentFace = faces.find((face) => face.postscript === text.face?.postscript) ??
+    faces.find((face) => face.bold === text.bold && face.italic === Boolean(text.italic) &&
+      face.weight === (text.bold ? 9 : 5)) ??
+    faces.find((face) => face.bold === text.bold && face.italic === Boolean(text.italic))
+
+  function facePatch(face: FontFaceInfo): Partial<TextBlock> {
+    return { face, bold: face.bold, italic: face.italic }
+  }
+
+  function familyPatch(family: string): Partial<TextBlock> {
+    const variants = fonts?.faces?.[family] ?? []
+    const face = variants.find((item) => item.style === currentFace?.style) ??
+      variants.find((item) => item.weight === (text.bold ? 9 : 5) && item.italic === Boolean(text.italic))
+    return { family, face }
+  }
+
+  function toggle(key: 'bold' | 'italic') {
+    const bold = key === 'bold' ? !text.bold : text.bold
+    const italic = key === 'italic' ? !text.italic : Boolean(text.italic)
+    const face = faces.find((item) => item.bold === bold && item.italic === italic &&
+      item.weight === (key === 'italic' ? currentFace?.weight : bold ? 9 : 5)) ??
+      faces.find((item) => item.bold === bold && item.italic === italic)
+    change(face ? facePatch(face) : { face: undefined, bold, italic })
+  }
+
   function change(patch: Partial<TextBlock>) {
     onText({ ...layer, text: { ...text, ...patch } })
   }
 
+  function previewText(patch?: Partial<TextBlock>) {
+    if (!patch) return onTextPreview()
+    const next = { ...text, ...patch }
+    onTextPreview({ ...layer, text: next, ...textFrame(layer, next) })
+  }
+
   return <div className="text-fields">
-    <select className="property-input" aria-label={strings.font} value={text.family}
-      onChange={(event) => change({ family: event.target.value as TextBlock['family'] })}>
-      {fonts.map((family) => <option key={family}>{family}</option>)}
-    </select>
+    <ChoiceMenu font label={strings.font} choices={choices}
+      filter={window.boardDesktopWindow ? {
+        code: language.toUpperCase(), active: filtered, toggle: () => setFiltered((value) => !value),
+      } : undefined}
+      onOpen={loadFonts} value={text.family}
+      describe={(family) => family}
+      onPreview={(family) => previewText(family ? familyPatch(family) : undefined)}
+      onCommit={(family) => change(familyPatch(family))} />
+    {faces.length > 1 && <ChoiceMenu label={strings.fontStyle} choices={faces.map((face) => face.postscript)}
+      value={currentFace?.postscript ?? null}
+      describe={(id) => faces.find((face) => face.postscript === id)!.style}
+      styleFor={(id) => {
+        const face = faces.find((item) => item.postscript === id)!
+        return { fontFamily: `${fontFamily(id)}, ${fontFamily(text.family)}`, fontWeight: fontWeight(face),
+          fontStyle: face.italic ? 'italic' : 'normal' }
+      }}
+      onPreview={(id) => previewText(id ? facePatch(faces.find((face) => face.postscript === id)!) : undefined)}
+      onCommit={(id) => change(facePatch(faces.find((face) => face.postscript === id)!))} />}
+    {fontError && <span role="alert">{strings.fontError}</span>}
     <div className="text-options">
-      <PixelField className="property-input" value={text.size} min={1} label={strings.fontSize}
-        onCommit={(size) => change({ size: Math.min(2048, size) })} />
-      <button type="button" className="property-button" aria-label={strings.bold} title={strings.bold}
-        aria-pressed={text.bold} onClick={() => change({ bold: !text.bold })}>B</button>
+      <ScrubSlider label={strings.fontSize} value={text.size} minimum={1} maximum={2048} step={1} editOnClick
+        onPreview={(size) => previewText(size === null ? undefined : { size })}
+        onCommit={(size) => change({ size })} />
       <ColorButton label={strings.textColor} value={text.color} preview={preview}
         onPreview={(color) => onColorPreview(color ? { id: layer.id, color } : undefined)}
         onCommit={(color) => change({ color })} />
     </div>
-    <select className="property-input" aria-label={strings.textAlign} value={text.align}
-      onChange={(event) => change({ align: event.target.value as TextBlock['align'] })}>
-      {Object.entries(strings.alignments).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
-    </select>
+    <div className="text-buttons">
+      <button type="button" className="property-button" aria-label={strings.bold} title={strings.bold}
+        aria-pressed={text.bold} onClick={() => toggle('bold')}><b>B</b></button>
+      <button type="button" className="property-button" aria-label={strings.italic} title={strings.italic}
+        aria-pressed={Boolean(text.italic)} onClick={() => toggle('italic')}><i>I</i></button>
+      <div className="text-align" role="group" aria-label={strings.textAlign}>
+        {(['left', 'center', 'right'] as const).map((align) => (
+          <button type="button" className="property-button" key={align}
+            aria-label={strings.alignments[align]} title={strings.alignments[align]}
+            aria-pressed={text.align === align} onClick={() => change({ align })}>
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M2 3h12M2 10h12" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              <path d="M2 6.5h7M2 13.5h7" transform={`translate(${align === 'left' ? 0 : align === 'center' ? 2.5 : 5} 0)`}
+                stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            </svg>
+          </button>
+        ))}
+      </div>
+    </div>
   </div>
 }
 

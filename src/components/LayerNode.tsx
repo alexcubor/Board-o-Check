@@ -1,5 +1,5 @@
 import { paintText } from '../text'
-import { pathData } from '../vector'
+import { contours, pathData } from '../vector'
 import { radiusStyle } from '../corners'
 import { strings } from '../i18n'
 import { useId, useLayoutEffect, useRef, useState } from 'react'
@@ -20,6 +20,7 @@ type LayerNodeProps = {
   revealed: boolean
   selected: boolean
   highlighted: boolean
+  hovered: boolean
   flush: boolean
   blur: number
   radius?: Radius
@@ -31,7 +32,7 @@ type LayerNodeProps = {
   liquifyPreview?: HTMLCanvasElement
 }
 
-export function LayerNode({ layer, blendMode, opacity, src, ready, box, revealed, selected, highlighted, flush, blur, radius, hideText, cropPreview, trackingOffset, eraseDraft, pixelMaskSrc, liquifyPreview }: LayerNodeProps) {
+export function LayerNode({ layer, blendMode, opacity, src, ready, box, revealed, selected, highlighted, hovered, flush, blur, radius, hideText, cropPreview, trackingOffset, eraseDraft, pixelMaskSrc, liquifyPreview }: LayerNodeProps) {
   const maskId = useId()
   const text = useRef<HTMLCanvasElement>(null)
   useLayoutEffect(() => {
@@ -51,11 +52,14 @@ export function LayerNode({ layer, blendMode, opacity, src, ready, box, revealed
     position: 'absolute' as const, left: content.x, top: content.y, width: content.width, height: content.height,
   } : undefined
   const cover = flush && !content
-  const outline = selected && !revealed
+  const outline = !revealed && (selected ? layer.kind !== 'text' : hovered)
+  const highlight = highlighted && !(selected && layer.kind === 'text')
+  const paths = layer.vector && contours(layer.vector)
+  const centerline = outline && paths?.every((part) => !part.fill)
   const mediaStyle = {
     ...placement,
     objectFit: cover ? 'cover' as const : 'contain' as const,
-    mixBlendMode: revealed || highlighted || outline ? 'normal' as const : blendMode,
+    mixBlendMode: revealed || highlight || outline ? 'normal' as const : blendMode,
     opacity: revealed ? 1 : opacity,
     filter: blur ? `blur(${blur}px)` : undefined,
     maskImage: hasMask ? `url("#${maskId}")` : maskEnabled && pixelMaskSrc ? `url("${pixelMaskSrc}")` : undefined,
@@ -65,19 +69,20 @@ export function LayerNode({ layer, blendMode, opacity, src, ready, box, revealed
   }
   return (
     <div
-      className={['layer-item', selected && 'is-selected', flush && 'is-flush', crop && 'is-cropped', cropPreview && 'crop-preview', blur > 0 && 'has-blur'].filter(Boolean).join(' ')}
+      className={['layer-item', selected && 'is-selected', centerline && 'has-centerline', flush && 'is-flush', crop && 'is-cropped', cropPreview && 'crop-preview', blur > 0 && 'has-blur'].filter(Boolean).join(' ')}
       data-testid="layer"
       data-layer-id={layer.id}
       data-kind={layer.kind}
       data-tracking-x={trackingOffset?.x}
       data-tracking-y={trackingOffset?.y}
       data-tracking-scale={trackingOffset?.scale}
+      data-tracking-scale-y={trackingOffset?.scaleY}
       data-revealed={revealed || undefined}
       aria-hidden={revealed || undefined}
       hidden={layer.hidden && !revealed}
       style={{
         ...box,
-        filter: outline ? 'url(#layer-outline)' : highlighted ? 'url(#layer-highlight)' : undefined,
+        filter: centerline ? undefined : outline ? selected ? 'url(#layer-outline)' : 'url(#layer-hover)' : highlight ? 'url(#layer-highlight)' : undefined,
         mixBlendMode: outline ? blendMode : undefined,
         borderRadius: radiusStyle(radius, box.width / layer.width),
         overflow: cropPreview ? 'visible' : radius ? 'hidden' : undefined,
@@ -87,12 +92,21 @@ export function LayerNode({ layer, blendMode, opacity, src, ready, box, revealed
       {layer.text ? (
         <canvas ref={text} className="layer-media" style={{ ...mediaStyle, visibility: hideText ? 'hidden' : undefined }}
           aria-label={layer.text.value} />
-      ) : layer.vector ? (
+      ) : layer.vector && paths ? (
         <svg className="vector-media" viewBox={`0 0 ${layer.vector.width} ${layer.vector.height}`} preserveAspectRatio="none"
           style={mediaStyle}>
-          <path className="vector-stroke" d={pathData(layer.vector.nodes, layer.vector.closed)}
-            fill={layer.vector.closed ? layer.vector.fill ?? 'none' : 'none'} stroke={layer.vector.stroke}
-            strokeWidth={layer.vector.weight} strokeLinecap="round" strokeLinejoin="round" />
+          {paths.map((part, index) => {
+            const clip = part.clip && `${maskId}-clip-${index}`
+            return <g key={index} clipPath={clip && `url(#${clip})`}>
+              {part.clip && <clipPath id={clip}>
+                <rect x={part.clip.x} y={part.clip.y} width={part.clip.width} height={part.clip.height} />
+              </clipPath>}
+              <path className="vector-stroke" d={pathData(part.nodes, part.closed)}
+                fill={part.fill ?? 'none'} stroke={part.stroke} opacity={part.opacity}
+                style={{ mixBlendMode: part.blendMode, filter: part.blur ? `blur(${part.blur}px)` : undefined }}
+                strokeWidth={part.weight} strokeLinecap="round" strokeLinejoin="round" />
+            </g>
+          })}
         </svg>
       ) : src ? (
         layer.kind === 'video' ? (
@@ -126,6 +140,16 @@ export function LayerNode({ layer, blendMode, opacity, src, ready, box, revealed
         )
       ) : (
         <div className="layer-fallback">{ready ? strings.missingFile : strings.loading}</div>
+      )}
+      {centerline && layer.vector && paths && (
+        <svg className="vector-media vector-selection" viewBox={`0 0 ${layer.vector.width} ${layer.vector.height}`}
+          preserveAspectRatio="none" style={placement} aria-hidden="true">
+          {paths.map((part, index) => (
+            <path key={index} d={pathData(part.nodes, part.closed)} fill="none" stroke={selected ? 'var(--selection-ring)' : 'var(--accent-ring)'}
+              strokeWidth="1" vectorEffect="non-scaling-stroke" strokeLinecap="round" strokeLinejoin="round"
+              clipPath={part.clip && `url(#${maskId}-clip-${index})`} />
+          ))}
+        </svg>
       )}
       {liquifyPreview && (
         <div className="liquify-preview" style={{ ...placement, mixBlendMode: mediaStyle.mixBlendMode, filter: mediaStyle.filter, opacity }}

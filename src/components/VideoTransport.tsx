@@ -82,6 +82,7 @@ type Props = {
   mediaUrls?: Record<string, string>
   previewEnabled: boolean
   warm: boolean
+  onFrame?: (time: number, frames: number[]) => void
   editor?: {
     host: HTMLDivElement
     name: string
@@ -89,11 +90,12 @@ type Props = {
     onVisibility: (id: string, visible: boolean) => void
     onMute: (id: string, muted: boolean) => void
     onRename: (id: string, value: string) => void
+    onRows: (ids: string[]) => void
     onSelect: (hits: TrackSelection, additive: boolean) => void
   }
 }
 
-export function VideoTransport({ ownerId, standalone = false, box, mediaKey, clips, onActivate, onTrim, area, selected, scene, mediaUrls, previewEnabled, warm, editor }: Props) {
+export function VideoTransport({ ownerId, standalone = false, box, mediaKey, clips, onActivate, onTrim, area, selected, scene, mediaUrls, previewEnabled, warm, editor, onFrame }: Props) {
   const controls = useRef<HTMLDivElement>(null)
   const current = useRef<PlaybackRun | null>(null)
   const playhead = useRef(0)
@@ -114,6 +116,9 @@ export function VideoTransport({ ownerId, standalone = false, box, mediaKey, cli
     return id ? [[id, [...new Set([0, ...times, video.duration])]]] : []
   })), [frames])
   const times = useMemo(() => timelineFrames(frames, duration, JSON.parse(cutKey)), [cutKey, duration, frames])
+  useLayoutEffect(() => {
+    onFrame?.(time, times)
+  }, [onFrame, time, times])
   const [cached, setCached] = useState<CacheRange[]>([])
   const [indexing, setIndexing] = useState(false)
   const [frameError, setFrameError] = useState(false)
@@ -602,7 +607,7 @@ export function VideoTransport({ ownerId, standalone = false, box, mediaKey, cli
   const playback = {
     time, duration, frame, frameCount: times.length || undefined, cached, frameError,
     onStep: (direction: -1 | 1) => { onActivate(ownerId); stepFrame(direction) },
-    onSeek: (time: number) => { onActivate(ownerId); seekTo(time, true) },
+    onSeek: (time: number, exact = false) => { onActivate(ownerId); seekTo(time, !exact) },
     onScrubStart: startScrub, onScrubEnd: endScrub,
   }
   return <>
@@ -640,6 +645,6 @@ export function VideoTransport({ ownerId, standalone = false, box, mediaKey, cli
     {editor && createPortal(<CanvasTimeline name={editor.name} rows={editor.rows} lengths={lengths}
       controls={buttons} playback={playback} ranges={ranges} offsets={offsets} onSlip={slipClip}
       frameTimes={Object.fromEntries(editor.rows.map(({ id }) => [id, trimFrames(id)]))}
-      onTrimStart={startTrim} onTrim={editTrim} onTrimEnd={endTrim} onSelect={editor.onSelect} onRename={editor.onRename} onVisibility={editor.onVisibility} onMute={editor.onMute} />, editor.host)}
+      onTrimStart={startTrim} onTrim={editTrim} onTrimEnd={endTrim} onRows={editor.onRows} onSelect={editor.onSelect} onRename={editor.onRename} onVisibility={editor.onVisibility} onMute={editor.onMute} />, editor.host)}
   </>
 }

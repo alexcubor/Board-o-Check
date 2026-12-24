@@ -10,8 +10,8 @@ import { isBlendMode, type CanvasItem, type LayerItem } from './types'
 const SOURCE_GROUP_ID = 0x424f434b
 const SOURCE_GROUP = 'Board’o’Check · Sources'
 
-type Asset = { embeddedId: string; type: string; name: string }
-type PsdLayer = { id: number; left: number; top: number; pixels: string; mask: string; maskDisabled?: boolean }
+type Asset = { embeddedId: string; type: string; name: string; sourcePath?: string }
+type PsdLayer = { id: number; mediaId?: string; left: number; top: number; pixels: string; mask: string; maskDisabled?: boolean }
 
 export type CanvasPsd = {
   name: string
@@ -106,8 +106,15 @@ export async function writeCanvasPsd(
         const blob = media.get(id)!
         const assetName = blob instanceof File ? blob.name : 'source.png'
         const embeddedId = previous?.assets[id]?.embeddedId ?? crypto.randomUUID()
-        assets[id] = { embeddedId, name: assetName, type: blob.type }
-        linkedFiles.push({ id: embeddedId, name: assetName, data: new Uint8Array(await blob.arrayBuffer()) })
+        const sourcePath = id === (layer.mediaId ?? layer.id) ? layer.sourcePath : undefined
+        assets[id] = { embeddedId, name: assetName, type: blob.type, sourcePath }
+        if (sourcePath) {
+          linkedFiles.push({ id: embeddedId, name: assetName, linkedFile: {
+            name: assetName, fullPath: sourcePath, originalPath: sourcePath, relativePath: '', fileSize: blob.size,
+          } })
+        } else {
+          linkedFiles.push({ id: embeddedId, name: assetName, data: new Uint8Array(await blob.arrayBuffer()) })
+        }
       }
     }
 
@@ -203,15 +210,25 @@ function psdLayers(layers: Layer[], inheritedHidden = false): Layer[] {
 export async function readCanvasPsd(buffer: ArrayBuffer, entry: CanvasPsd, canvas: CanvasItem, layers: LayerItem[], media: Map<string, Blob>) {
   const hash = await psdHash(buffer)
   const changed = hash !== entry.hash
-  const psd = readPsd(buffer, { useImageData: true, skipCompositeImageData: true, skipLayerImageData: !changed, skipThumbnail: true })
+  const linked = Boolean(canvas.sourcePath)
+  if (!linked && !changed && Object.keys(entry.assets).length === 0 && layers.every((layer) => layer.name)) return { canvas, layers, entry }
+  const psd = readPsd(buffer, { useImageData: true, skipCompositeImageData: !linked, skipLayerImageData: !changed && !linked, skipThumbnail: true })
   const embedded = new Map(psd.linkedFiles?.map((file) => [file.id, file]))
   for (const [id, asset] of Object.entries(entry.assets)) {
-    if (media.has(id)) continue
+    if (media.has(id) || asset.sourcePath) continue
     const data = embedded.get(asset.embeddedId)?.data
     if (!data) throw new Error(strings.missingLayerFile(asset.name))
     media.set(id, new File([Uint8Array.from(data)], asset.name, { type: asset.type }))
   }
-  if (!changed) return { canvas, layers, entry }
+  const sourceLayers = psdLayers(psd.children ?? [])
+  const names = new Map(sourceLayers.map((layer) => [layer.id, layer.name]))
+  layers = layers.map((layer) => {
+    if (layer.name) return layer
+    const name = names.get(entry.layers[layer.id]?.id)
+    if (!name) throw new Error(strings.psdUnsupported)
+    return { ...layer, name }
+  })
+  if (!changed && !linked) return { canvas, layers, entry }
   if (psd.bitsPerChannel && psd.bitsPerChannel !== 8) throw new Error(strings.psdUnsupported)
 
   const byId = new Map(layers.flatMap((layer) => {
@@ -221,9 +238,18 @@ export async function readCanvasPsd(buffer: ArrayBuffer, entry: CanvasPsd, canva
   const nextLayers: LayerItem[] = []
   const index: Record<string, PsdLayer> = Object.create(null)
 
-  for (const layer of psdLayers(psd.children ?? [])) {
+  if (linked && !sourceLayers.some((layer) => layer.imageData) && psd.imageData) {
+    sourceLayers.push({ name: canvas.name, imageData: psd.imageData })
+  }
+  for (const [layerIndex, layer] of sourceLayers.entries()) {
+    if (linked && layer.id === undefined) layer.id = -(layerIndex + 1)
     const original = layer.id === undefined ? undefined : byId.get(layer.id)
     const previous = original && entry.layers[original.id]
+    if (linked && original && previous && original.mediaId !== previous.mediaId) {
+      nextLayers.push(original)
+      index[original.id] = previous
+      continue
+    }
     const pixels = layer.imageData
     if (!original && (!pixels || !pixels.width || !pixels.height)) continue
 
@@ -240,13 +266,13 @@ export async function readCanvasPsd(buffer: ArrayBuffer, entry: CanvasPsd, canva
       blendMode: isBlendMode(blendMode) ? blendMode : 'normal' as const,
     }
 
-    if (original?.kind === 'video' || original && previous && pixelHash === previous.pixels && maskHash === previous.mask) {
+    if (!linked && (original?.kind === 'video' || original && previous && pixelHash === previous.pixels && maskHash === previous.mask)) {
       nextLayers.push({ ...original, ...properties,
         x: original.x + left - (previous?.left ?? left), y: original.y + top - (previous?.top ?? top),
         maskDisabled: Boolean(layer.mask?.disabled) !== Boolean(previous?.maskDisabled) ? layer.mask?.disabled || undefined : original.maskDisabled })
     } else if (pixels) {
-      const mediaId = crypto.randomUUID()
-      const pixelMaskId = layer.mask?.imageData ? crypto.randomUUID() : undefined
+      const mediaId = linked && original ? original.mediaId ?? original.id : crypto.randomUUID()
+      const pixelMaskId = layer.mask?.imageData ? (linked && original?.pixelMaskId || crypto.randomUUID()) : undefined
       media.set(mediaId, new File([await png(pixels)], name + '.png', { type: 'image/png' }))
       if (layer.mask?.imageData && pixelMaskId) {
         const data = layer.mask.imageData
@@ -267,11 +293,17 @@ export async function readCanvasPsd(buffer: ArrayBuffer, entry: CanvasPsd, canva
           URL.revokeObjectURL(url)
         }
       }
-      nextLayers.push({ ...properties, kind: 'image', mediaId, pixelMaskId, maskDisabled: layer.mask?.disabled || undefined,
+      if (linked && original) {
+        nextLayers.push({ ...original, ...properties, pixelMaskId,
+          x: original.x + left - (previous?.left ?? left), y: original.y + top - (previous?.top ?? top) })
+      } else nextLayers.push({ ...properties, kind: 'image', mediaId, pixelMaskId, maskDisabled: layer.mask?.disabled || undefined,
         x: left, y: top, width: pixels.width, height: pixels.height, mediaFit: 'contain' })
     }
-    if (layer.id !== undefined) index[id] = { id: layer.id, left, top, pixels: pixelHash, mask: maskHash, maskDisabled: layer.mask?.disabled }
+    if (layer.id !== undefined) index[id] = { id: layer.id, left, top, pixels: pixelHash, mask: maskHash,
+      mediaId: linked ? nextLayers.at(-1)?.mediaId : undefined, maskDisabled: layer.mask?.disabled }
   }
+  if (linked && !changed) return { canvas, layers, entry }
+  if (linked) nextLayers.push(...layers.filter((layer) => !entry.layers[layer.id]))
   return { canvas: { ...canvas, width: psd.width, height: psd.height }, layers: nextLayers,
     entry: { ...entry, hash, layers: index } }
 }

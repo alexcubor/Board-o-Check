@@ -1,4 +1,5 @@
 import type { AudioBufferSource, Input, InputAudioTrack, InputVideoTrack, WrappedAudioBuffer } from 'mediabunny'
+import { sampleOffset } from './motionKeys'
 import { makeRenderer } from './frameRenderer'
 import { layerUsesCoverFit, trackedBounds, type Bounds } from './geometry'
 import type { CanvasItem, LayerItem, Radius } from './types'
@@ -20,8 +21,8 @@ function layout(layers: LayerItem[], canvases: CanvasItem[]) {
     const parent = canvases.find(({ id }) => id === layer.canvasId)
     const clip = shared ? undefined : parent
     const base = { ...layer, x: layer.x + (clip?.x ?? 0), y: layer.y + (clip?.y ?? 0) }
-    const bounds = layer.tracking?.samples.reduce<Bounds>((bounds, [, x, y, scale]) =>
-      join(bounds, trackedBounds(base, { x, y, scale })), base) ?? base
+    const bounds = layer.tracking?.samples.reduce<Bounds>((bounds, sample) =>
+      join(bounds, trackedBounds(base, sampleOffset(layer, sample))), base) ?? base
     const padding = Math.ceil(3 * (layer.blur ?? 0))
     const x = Math.max(bounds.x - padding, clip?.x ?? -Infinity)
     const y = Math.max(bounds.y - padding, clip?.y ?? -Infinity)

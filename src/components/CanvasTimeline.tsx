@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties, type PointerEvent, type ReactNode } from 'react'
+import { keyTimes } from '../motionKeys'
+import { TRACKING_FPS } from '../layerTracking'
 import { strings } from '../i18n'
 import type { Point, TrackSelection, TrimRange } from '../types'
 import { Filmstrip } from './Filmstrip'
@@ -8,7 +10,7 @@ import { formatTime, PlaybackReadout, PlaybackTimeline } from './PlaybackTimelin
 import { TrimTrack } from './TrimTimeline'
 import { VisibilityIcon } from './VisibilityIcon'
 
-export type TimelineRow = { id: string; name: string; video: boolean; src?: string; muted?: boolean; hidden?: boolean; lane?: MotionLane }
+export type TimelineRow = { selected: boolean; id: string; name: string; video: boolean; src?: string; muted?: boolean; hidden?: boolean; lane?: MotionLane }
 
 type Props = {
   name: string
@@ -26,6 +28,7 @@ type Props = {
   onVisibility: (id: string, visible: boolean) => void
   onMute: (id: string, muted: boolean) => void
   onRename: (id: string, value: string) => void
+  onRows: (ids: string[]) => void
   onSelect: (hits: TrackSelection, additive: boolean) => void
 }
 
@@ -36,7 +39,7 @@ function overlaps(a: Bounds, b: Bounds) {
   return a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top
 }
 
-export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges, offsets, frameTimes, onTrimStart, onTrim, onTrimEnd, onSlip, onSelect, onRename, onVisibility, onMute }: Props) {
+export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges, offsets, frameTimes, onTrimStart, onTrim, onTrimEnd, onSlip, onRows, onSelect, onRename, onVisibility, onMute }: Props) {
   const { duration, time } = playback ?? { duration: 0, time: 0 }
   const extent = Math.max(duration, ...rows.map(({ id }) => lengths?.[id] ?? 0))
   const view = useRef<HTMLDivElement>(null)
@@ -48,7 +51,7 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
   const [box, setBox] = useState<Bounds>()
   const [slipping, setSlipping] = useState<string>()
   const [editing, setEditing] = useState<string>()
-  const [selected, setSelected] = useState<Set<string>>(() => new Set())
+  const selected = new Set(rows.filter((row) => row.selected).map(({ id }) => id))
   const rough = Math.max(0.01, extent / (zoom * 6))
   const scale = 10 ** Math.floor(Math.log10(rough))
   const step = ([1, 2, 5, 10].find((multiple) => multiple * scale >= rough) ?? 10) * scale
@@ -62,10 +65,16 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
         'data-timeline-id': row.id,
         'data-tall': Boolean(row.video && length && row.lane && duration) || undefined,
         'data-hidden': row.hidden || undefined,
-        'data-selected': selected.has(row.id) || Boolean(row.lane?.selection?.times.size) || undefined,
+        'data-selected': row.selected || undefined,
       },
     }
   })
+  const snapPoints = tracks.flatMap(({ id, video, length, lane }) => {
+    const edges = video && length ? ranges?.[id] ?? [0, length] : [0, duration]
+    if (!lane) return edges
+    const rate = lane.track.version === 3 ? 1 : TRACKING_FPS
+    return [...edges, ...keyTimes(lane.track).map((stamp) => stamp / rate)]
+  }).filter((stamp) => stamp >= 0 && stamp <= duration)
   const position = (seconds: number) => extent > 0 ? Math.min(100, seconds / extent * 100) + '%' : '0%'
 
   useEffect(() => {
@@ -161,7 +170,7 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
       selectedRows.add(row.id)
       hits.set(row.id, { trackingId: row.lane.track.id, times })
     }
-    setSelected(selectedRows)
+    if (selectedRows.size) onRows([...selectedRows])
     onSelect(hits, false)
   }
 
@@ -173,7 +182,7 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
       if (!active.moved) {
         const next = new Set(active.rows)
         if (active.row) next.add(active.row)
-        setSelected(next)
+        if (next.size) onRows([...next])
         onSelect(active.keys, false)
       }
     }
@@ -199,10 +208,9 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
           event.stopPropagation()
           return
         }
-        if (!selected.size && !rows.some(({ lane }) => lane?.selection?.times.size)) return
+        if (!rows.some(({ lane }) => lane?.selection?.times.size)) return
         event.preventDefault()
         event.stopPropagation()
-        setSelected(new Set())
         onSelect(new Map(), false)
       }}>
       <div className="timeline-names" ref={names} onScroll={(event) => {
@@ -219,7 +227,12 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
           const visibility = hidden ? strings.showLayer(name) : strings.hideLayer(name)
           const sound = muted ? strings.unmuteLayer(name) : strings.muteLayer(name)
           return (
-            <div className="timeline-row timeline-label" key={id} {...state}>
+            <div className="timeline-row timeline-label" key={id} {...state}
+              onClick={(event) => {
+                if ((event.target as Element).closest('button, input')) return
+                onRows(event.metaKey || event.ctrlKey || event.shiftKey ? [...new Set([...selected, id])] : [id])
+                onSelect(new Map(), false)
+              }}>
               {editing === id ? <NameField initial={name} label={strings.elementName}
                 onCommit={(value) => { setEditing(undefined); onRename(id, value) }}
                 onCancel={() => setEditing(undefined)} />
@@ -261,7 +274,10 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
         onLostPointerCapture={(event) => end(event, false)}>
         <div className="timeline-stage" ref={stage} style={{ '--timeline-zoom': zoom } as CSSProperties}>
           {playback ? <div className="timeline-ruler">
-            <PlaybackTimeline {...playback} extent={extent} hideReadout />
+            <PlaybackTimeline {...playback} extent={extent} snapPoints={snapPoints} hideReadout />
+            {duration > 0 && <div className="timeline-cursor" aria-hidden="true">
+              <span style={{ left: position(time) }} />
+            </div>}
             {duration > 0 && <div className="timeline-ticks" aria-hidden="true">
               {ticks.map((tick) => <span key={tick} style={{ left: position(tick) }}>
                 {formatTime(tick)}{step < 1 ? '.' + String(Math.round(tick * 100) % 100).padStart(2, '0') : ''}

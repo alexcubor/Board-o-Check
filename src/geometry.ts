@@ -9,10 +9,10 @@ export const DEFAULT_CANVAS_HEIGHT = 600
 
 export type Bounds = Pick<CanvasItem, 'x' | 'y' | 'width' | 'height'>
 
-export function trackedBounds(box: Bounds, offset: { x: number; y: number; scale?: number }): Bounds {
+export function trackedBounds(box: Bounds, offset: { x: number; y: number; scale?: number; scaleY?: number }): Bounds {
   const scale = offset.scale ?? 1
   const width = box.width * scale
-  const height = box.height * scale
+  const height = box.height * (offset.scaleY ?? scale)
   return {
     x: box.x + offset.x + (box.width - width) / 2,
     y: box.y + offset.y + box.height - height,
@@ -181,13 +181,12 @@ export function placeVideo(
 }
 
 export function placeImages(
-  sizes: Pick<Bounds, 'width' | 'height'>[], x: number, y: number, canvas?: CanvasItem,
+  sizes: Pick<Bounds, 'width' | 'height'>[], x: number, y: number, canvas?: CanvasItem, rowLimit = canvas?.width ?? DEFAULT_CANVAS_WIDTH,
 ): Bounds[] {
   const gap = 24
   const boxes = sizes.map(({ width, height }) => canvas
     ? placeVideo(width, height, canvas.width, canvas.height, 0, 0)
     : { width: Math.max(1, width), height: Math.max(1, height) })
-  const rowLimit = canvas?.width ?? DEFAULT_CANVAS_WIDTH
   let left = 0
   let top = 0
   let rowHeight = 0

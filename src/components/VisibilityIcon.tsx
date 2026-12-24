@@ -12,3 +12,13 @@ export function VisibilityIcon({ hidden }: { hidden: boolean }) {
     </svg>
   )
 }
+
+export function LockIcon({ locked }: { locked: boolean }) {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" stroke="currentColor" fill="none"
+      strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3.5" y="7" width="9" height="7" rx="1.5" />
+      <path d={locked ? 'M5 7V5a3 3 0 0 1 6 0v2' : 'M5 7V5a3 3 0 0 1 6 0'} />
+    </svg>
+  )
+}

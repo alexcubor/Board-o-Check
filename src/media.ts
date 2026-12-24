@@ -1,5 +1,6 @@
 import { strings } from './i18n'
-import type { LayerItem } from './types'
+import type { BoardDocument, LayerItem } from './types'
+import { frameCrop, fitLayerContent, layerUsesCoverFit, uncroppedMediaBox, type Bounds } from './geometry'
 const DB_NAME = 'board'
 const DB_VERSION = 1
 const STORE = 'videos'
@@ -8,20 +9,20 @@ const VIDEO_EXT = /\.(mp4|m4v|webm|ogg|ogv|mov|mkv|avi|mpeg|mpg|3gp)$/i
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i
 
 export function layerAssetIds(layer: LayerItem) {
-  if (layer.kind === 'vector' || layer.kind === 'text') return []
+  if (layer.kind === 'text' || (layer.kind === 'vector' && !layer.projectFile)) return []
   const ids = [layer.mediaId ?? layer.id, layer.pixelMaskId, layer.liquifyMesh?.sourceMediaId, layer.liquifyMesh?.sourcePixelMaskId]
   return [...new Set(ids.filter((id) => id !== undefined))]
 }
 
-export function isVideoFile(file: File) {
+export function isVideoFile(file: Pick<File, 'type' | 'name'>) {
   return file.type.startsWith('video/') || VIDEO_EXT.test(file.name)
 }
 
-export function isImageFile(file: File) {
+export function isImageFile(file: Pick<File, 'type' | 'name'>) {
   return file.type.startsWith('image/') || IMAGE_EXT.test(file.name)
 }
 
-export function isMediaFile(file: File) {
+export function isMediaFile(file: Pick<File, 'type' | 'name'>) {
   return isVideoFile(file) || isImageFile(file)
 }
 
@@ -43,8 +44,8 @@ export function mediaLabel(fileName: string, fallback: string) {
   return stripped || fileName || fallback
 }
 
-export function probeVideo(file: Blob): Promise<{ width: number; height: number }> {
-  return new Promise((resolve) => {
+export function probeVideo(file: Blob, strict = false): Promise<{ width: number; height: number }> {
+  return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file)
     const video = document.createElement('video')
     const finish = (width: number, height: number) => {
@@ -53,30 +54,118 @@ export function probeVideo(file: Blob): Promise<{ width: number; height: number 
     }
     video.preload = 'metadata'
     video.onloadedmetadata = () => finish(video.videoWidth, video.videoHeight)
-    video.onerror = () => finish(1280, 720)
+    video.onerror = () => {
+      if (!strict) return finish(1280, 720)
+      URL.revokeObjectURL(url)
+      reject(new Error(strings.mediaRequired))
+    }
     video.src = url
   })
 }
 
-export function probeImage(file: Blob, strict = false): Promise<{ width: number; height: number }> {
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file)
-    const image = new Image()
-    const finish = (width: number, height: number) => {
-      URL.revokeObjectURL(url)
-      resolve({ width, height })
+export type RasterSize = { width: number; height: number; visible?: Bounds }
+
+function visibleBounds(image: CanvasImageSource, width: number, height: number, clip?: Bounds): Bounds | undefined {
+  const x0 = Math.max(0, Math.floor(clip?.x ?? 0))
+  const y0 = Math.max(0, Math.floor(clip?.y ?? 0))
+  const x1 = clip ? Math.min(width, Math.ceil(clip.x + clip.width)) : width
+  const y1 = clip ? Math.min(height, Math.ceil(clip.y + clip.height)) : height
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = Math.min(height, Math.max(1, Math.floor(1048576 / width)))
+  const context = canvas.getContext('2d', { willReadFrequently: true })!
+  let left = width
+  let top = height
+  let right = -1
+  let bottom = -1
+  for (let start = y0; start < y1; start += canvas.height) {
+    const rows = Math.min(canvas.height, y1 - start)
+    context.clearRect(0, 0, width, rows)
+    context.drawImage(image, 0, start, width, rows, 0, 0, width, rows)
+    const { data } = context.getImageData(0, 0, width, rows)
+    for (let y = 0; y < rows; y++) {
+      const row = y * width * 4 + 3
+      let x = x0
+      while (x < x1 && !data[row + x * 4]) x++
+      if (x === x1) continue
+      left = Math.min(left, x)
+      top = Math.min(top, start + y)
+      bottom = start + y
+      x = x1 - 1
+      while (!data[row + x * 4]) x--
+      right = Math.max(right, x)
     }
-    image.onload = () => finish(image.naturalWidth, image.naturalHeight)
-    image.onerror = () => {
-      if (strict) {
-        URL.revokeObjectURL(url)
-        reject(new Error('The browser could not decode the image.'))
-      } else {
-        finish(800, 600)
-      }
+    if (left === 0 && right === width - 1 && top === 0 && bottom === height - 1) break
+  }
+  canvas.width = 0
+  if (right < 0) return
+  return { x: left, y: top, width: right - left + 1, height: bottom - top + 1 }
+}
+
+export function trimRaster(layer: LayerItem, size: RasterSize, parent?: Bounds, pixels?: CanvasImageSource): LayerItem {
+  if (!pixels && layer.kind !== 'image') return layer
+  const fit = layer.kind === 'image'
+    ? fitLayerContent(layer, size.width, size.height, Boolean(parent && layerUsesCoverFit(layer, parent)), layer.mediaCrop)
+    : layer.mediaCrop ? uncroppedMediaBox(layer, layer.mediaCrop) : layer
+  const sx = fit.width / size.width
+  const sy = fit.height / size.height
+  const visible = pixels ? visibleBounds(pixels, size.width, size.height, {
+    x: (layer.x - fit.x) / sx,
+    y: (layer.y - fit.y) / sy,
+    width: layer.width / sx,
+    height: layer.height / sy,
+  }) : size.visible
+  if (!visible) return layer
+  const x = Math.max(layer.x, fit.x + visible.x * sx)
+  const y = Math.max(layer.y, fit.y + visible.y * sy)
+  const right = Math.min(layer.x + layer.width, fit.x + (visible.x + visible.width) * sx)
+  const bottom = Math.min(layer.y + layer.height, fit.y + (visible.y + visible.height) * sy)
+  if (right <= x || bottom <= y || (x === layer.x && y === layer.y && right === layer.x + layer.width && bottom === layer.y + layer.height)) return layer
+  const frame = { x, y, width: right - x, height: bottom - y }
+  return { ...layer, ...frame, mediaCrop: frameCrop(frame, fit), mediaFit: 'contain' }
+}
+
+export async function trimImages(doc: BoardDocument, media: Map<string, Blob>) {
+  let changed = false
+  const layers: LayerItem[] = []
+  for (const layer of doc.layers) {
+    const file = media.get(layer.mediaId ?? layer.id)
+    if (!file || layer.kind !== 'image' || layer.mediaCrop || layer.variantStates) {
+      layers.push(layer)
+      continue
     }
+    const parent = doc.canvases.find(({ id }) => id === layer.canvasId)
+    const next = trimRaster(layer, await probeImage(file, true), parent)
+    if (next !== layer) changed = true
+    layers.push(next)
+  }
+  return changed ? { ...doc, layers } : doc
+}
+
+const sizes = new WeakMap<Blob, RasterSize>()
+
+export async function probeImage(file: Blob, strict = false): Promise<RasterSize> {
+  const cached = sizes.get(file)
+  if (cached) return cached
+  const url = URL.createObjectURL(file)
+  const image = new Image()
+  try {
     image.src = url
-  })
+    await image.decode()
+    const { naturalWidth: width, naturalHeight: height } = image
+    const name = file instanceof File ? file.name : ''
+    const opaque = /\.jpe?g$/i.test(name) || file.type === 'image/jpeg'
+    const svg = /\.svg$/i.test(name) || file.type === 'image/svg+xml'
+    const visible = opaque || svg ? undefined : visibleBounds(image, width, height)
+    const result = { width, height, visible: visible?.width === width && visible.height === height ? undefined : visible }
+    sizes.set(file, result)
+    return result
+  } catch (error) {
+    if (strict) throw error
+    return { width: 800, height: 600 }
+  } finally {
+    URL.revokeObjectURL(url)
+  }
 }
 
 function openDb() {

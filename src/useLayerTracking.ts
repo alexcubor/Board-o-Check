@@ -52,12 +52,12 @@ export function useLayerTracking(viewport: RefObject<HTMLDivElement | null>, doc
         }
         const mediaTime = previewTime ?? (video && (manual ? clockTime(element, video) : frameTime(video)))
         if (mediaTime === undefined) continue
-        const offset = motionOffset(tracking, mediaTime)
+        const offset = motionOffset(layer, mediaTime)
         next.set(layer.id, { ...offset, trackingId: tracking.id })
       }
       if (previous.size !== next.size || [...next].some(([id, offset]) =>
         offset.trackingId !== previous.get(id)?.trackingId || offset.x !== previous.get(id)?.x ||
-        offset.y !== previous.get(id)?.y || offset.scale !== previous.get(id)?.scale)) {
+        offset.y !== previous.get(id)?.y || offset.scale !== previous.get(id)?.scale || offset.scaleY !== previous.get(id)?.scaleY)) {
         previous = next
         setOffsets(next)
       }

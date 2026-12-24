@@ -87,7 +87,7 @@ export async function makeRenderer(
           }
           const tracking = layer.tracking
           const box = tracking ? trackedBounds(layer,
-            motionOffset(tracking, time)) : layer
+            motionOffset(layer, time)) : layer
           const margin = 3 * (layer.blur ?? 0)
           if (box.x - margin >= canvas.width || box.y - margin >= canvas.height ||
             box.x + box.width + margin <= 0 || box.y + box.height + margin <= 0) continue

@@ -1,11 +1,31 @@
 import { strings } from './i18n'
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
-import { folderPermission, folderPicker, prefersNativeFolder, type BoardDirectory } from './folderAccess'
-import { FolderProject, rememberedFolder } from './folderProject'
-import { layerAssetIds, loadVideoBlobs } from './media'
+import { dropFolder, folderFiles, folderPermission, folderPicker, prefersNativeFolder, type BoardDirectory } from './folderAccess'
+import { FolderProject, forgetFolder, rememberedFolder } from './folderProject'
+import { layerAssetIds, loadVideoBlobs, saveVideoBlob, trimImages } from './media'
+import { saveCanvases, saveLayers } from './storage'
+import { importBoard } from './importBoard'
+import { LOCAL_VIEW_KEY } from './canvasView'
 import type { BoardDocument } from './types'
 
-export type FolderSession = { project: FolderProject; media: Map<string, Blob> }
+export type FolderSession = {
+  project: FolderProject
+  media: Map<string, Blob>
+  source?: string
+  sourceId?: string
+  archived: Map<string, string>
+  saved: Set<string>
+}
+
+async function saveLocal(doc: BoardDocument, media: Map<string, Blob>, saved: Set<string>) {
+  for (const [id, blob] of media) {
+    if (saved.has(id)) continue
+    await saveVideoBlob(id, blob)
+    saved.add(id)
+  }
+  saveCanvases(doc.canvases)
+  saveLayers(doc.layers)
+}
 
 type Options = {
   session: RefObject<FolderSession | null>
@@ -16,6 +36,7 @@ type Options = {
 
 export function useBoardFolder({ session, ready, readDocument, onOpen }: Options) {
   const [name, setName] = useState<string | null>(null)
+  const [filePath, setFilePath] = useState<string>()
   const [remembered, setRemembered] = useState<BoardDirectory>()
   const [opening, setOpening] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -27,14 +48,49 @@ export function useBoardFolder({ session, ready, readDocument, onOpen }: Options
   const supported = Boolean(folderPicker())
   const afterSave = useCallback(() => queue.current.catch(() => undefined), [])
 
-  const save = useCallback((doc: BoardDocument, migrate = false) => {
+  const save = useCallback((doc: BoardDocument, migrate = false, files: string[] = [], restore = false) => {
     const current = session.current
     if (!current) return
     const media = new Map(current.media)
     dirty.current = true
     setSaving(true)
     setError(null)
-    const task = queue.current.catch(() => undefined).then(() => current.project.save(doc, media, migrate))
+    const task = queue.current.catch(() => undefined).then(async () => {
+      const { folder } = current.project
+      const moved: string[] = []
+      const transfer = async (path: string, back: boolean) => {
+        if (back) {
+          const token = current.archived.get(path)
+          if (token) {
+            await folder.restoreLink!(token)
+            current.archived.delete(path)
+          }
+        } else {
+          current.archived.set(path, await folder.stashLink!(path))
+        }
+      }
+      try {
+        for (const path of files) {
+          await transfer(path, restore)
+          moved.push(path)
+        }
+      } catch (error) {
+        for (const path of moved.reverse()) await transfer(path, !restore)
+        throw error
+      }
+      if (current.source && doc.canvases.length <= 1 && doc.layers.every((layer) => layer.canvasId !== null && !layer.projectFile)) {
+        await saveLocal(doc, media, current.saved)
+        return
+      }
+      await current.project.save(doc, media, migrate)
+      if (current.source) {
+        await rememberedFolder(current.project.folder)
+        current.source = undefined
+        current.saved.clear()
+        setFilePath(undefined)
+        setName(current.project.folder.name)
+      }
+    })
     queue.current = task
     void task.then(
       () => {
@@ -51,34 +107,70 @@ export function useBoardFolder({ session, ready, readDocument, onOpen }: Options
     )
   }, [session])
 
-  const open = useCallback(async (getFolder: () => Promise<BoardDirectory>) => {
-    if (openingRef.current) return
+  const close = useCallback(async () => {
+    if (openingRef.current || !name) return
     openingRef.current = true
     setOpening(true)
     try {
-      const folder = await getFolder()
-      await queue.current.catch(() => undefined)
-      const project = new FolderProject(folder)
-      const existing = await project.open()
-      if (existing && dirty.current) {
-        throw new Error(strings.unsavedBoard)
-      }
-      const doc = existing?.doc ?? readDocument()
-      const current = session.current
-      const media = existing?.media ?? (current
-        ? new Map(current.media)
-        : new Map(Object.entries(await loadVideoBlobs([...new Set(doc.layers.flatMap(layerAssetIds))]))))
+      await queue.current
+      await forgetFolder()
+      const empty = { canvases: [], layers: [] }
+      saveCanvases(empty.canvases)
+      saveLayers(empty.layers)
+      session.current = null
+      setRemembered(undefined)
+      setName(null)
+      setFilePath(undefined)
+      setCanMigrate(false)
+      setError(null)
+      onOpen(empty, new Map(), LOCAL_VIEW_KEY)
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure))
+    } finally {
+      openingRef.current = false
+      setOpening(false)
+    }
+  }, [name, onOpen, session])
 
-      if (!existing) await project.save(doc, media)
-      session.current = { project, media }
+  const open = useCallback(async (getFolder: () => Promise<BoardDirectory | undefined>, dropped?: File[]) => {
+    if (openingRef.current) return
+    openingRef.current = true
+    try {
+      const folder = await getFolder()
+      setOpening(true)
+      await queue.current.catch(() => undefined)
+      if (dirty.current) throw new Error(strings.unsavedBoard)
+      const current = session.current
+      const project = folder && new FolderProject(folder)
+      const source = folder?.source && (!dropped || dropped.length === 1) ? folder.source : undefined
+      const existing = source ? null : await project?.open()
+      const imported = dropped && !existing
+        ? await importBoard(folder && !folder.source ? await folderFiles(folder) : dropped)
+        : undefined
+      const original = existing?.doc ?? imported?.doc ?? readDocument()
+      const media = existing?.media ?? imported?.media ?? (current
+        ? new Map(current.media)
+        : new Map(Object.entries(await loadVideoBlobs([...new Set(original.layers.flatMap(layerAssetIds))]))))
+      const doc = imported ? original : await trimImages(original, media)
+      const saved = new Set<string>()
+      if (source || !folder) {
+        if (imported || doc !== original) await saveLocal(doc, media, saved)
+        else for (const id of media.keys()) saved.add(id)
+      } else if (project && (!existing || project.needsLayout || doc !== original)) {
+        await project.save(doc, media)
+      }
+      const path = source ? [folder?.path, source].join('/') : !folder ? dropped?.[0]?.name : undefined
+      session.current = project ? { project, media, source, saved, archived: new Map(),
+        sourceId: source ? (doc.layers.length === 1 ? doc.layers[0].id : doc.canvases[0]?.id) : undefined } : null
       dirty.current = false
       queue.current = Promise.resolve()
-      onOpen(doc, media, project.viewKey)
-      setName(folder.name)
-      setCanMigrate(project.canMigrateToPsd)
+      onOpen(doc, media, path ? JSON.stringify(['file', path]) : project!.viewKey)
+      setFilePath(path)
+      setName(path ?? folder?.name ?? null)
+      setCanMigrate(Boolean(project?.canMigrateToPsd))
       setRemembered(folder)
-      setError(null)
-      await rememberedFolder(folder)
+      setError(imported?.failed.length ? strings.importFailed + ' ' + imported.failed.join(', ') : null)
+      if (folder) await rememberedFolder(folder, source)
     } catch (failure) {
       if (!(failure instanceof DOMException && failure.name === 'AbortError')) {
         setError(failure instanceof Error ? failure.message : String(failure))
@@ -117,6 +209,8 @@ export function useBoardFolder({ session, ready, readDocument, onOpen }: Options
   return {
     supported,
     name,
+    filePath,
+    folderPath: name ? remembered?.path : undefined,
     rememberedName: remembered?.name,
     opening,
     openingRef,
@@ -124,6 +218,15 @@ export function useBoardFolder({ session, ready, readDocument, onOpen }: Options
     saving,
     error,
     save,
+    close,
+    reveal: () => {
+      void remembered?.reveal?.().catch((failure: unknown) => {
+        setError(failure instanceof Error ? failure.message : String(failure))
+      })
+    },
+    drop: (files: File[], item?: DataTransferItem) => {
+      void open(() => dropFolder(files[0], item), files)
+    },
     choose: () => {
       const pick = folderPicker()
       if (pick) void open(() => pick(folderPermission))

@@ -1,7 +1,7 @@
 import { strings } from '../i18n'
 export type ShortcutGesture = { canvasId: string | null }
 
-type Hint = { key: string; label: string; active?: boolean; context?: 'radius' }
+type Hint = { key: string; label: string; gesture?: boolean; active?: boolean; context?: 'radius' }
 
 type ShortcutHintsProps = {
   gesture: ShortcutGesture | null
@@ -21,7 +21,6 @@ export function ShortcutHints({ gesture, parentLocked, erasing, maskBrush, track
 
   if (erasing) {
     hints = [
-      { key: '[ / ]', label: strings.eraserSizeShortcut },
       { key: 'Shift + [ / ]', label: strings.eraserSoftnessShortcut },
     ]
     if (maskBrush) hints.push({ key: 'X', label: strings.switchMaskBrush })
@@ -37,18 +36,18 @@ export function ShortcutHints({ gesture, parentLocked, erasing, maskBrush, track
     if (pen === 'drawing') {
       hints = [
         { key: 'Enter', label: strings.finishPath },
-        { key: '●', label: strings.closePath },
+        { key: '●', label: strings.closePath, gesture: true },
         { key: 'Esc', label: strings.exitPen },
       ]
     } else if (pen === 'pen') {
-      hints = [{ key: strings.penGesture, label: strings.drawNode }, { key: 'Esc', label: strings.exitPen }]
+      hints = [{ key: strings.penGesture, gesture: true, label: strings.drawNode }, { key: 'Esc', label: strings.exitPen }]
     } else {
       hints = [
-        { key: strings.penGesture, label: strings.editNode },
+        { key: strings.penGesture, gesture: true, label: strings.editNode },
         { key: 'Shift', label: strings.moveNode },
         { key: alt, label: strings.breakTangent },
         { key: 'C', label: strings.toggleNode },
-        { key: strings.penDoubleClick, label: strings.continuePath },
+        { key: strings.penDoubleClick, gesture: true, label: strings.continuePath },
         { key: 'Delete', label: strings.deleteNode },
       ]
     }
@@ -74,9 +73,15 @@ export function ShortcutHints({ gesture, parentLocked, erasing, maskBrush, track
 
   return (
     <ul className={pen || cropping ? 'shortcut-hints is-wrapped' : 'shortcut-hints'} aria-label={strings.shortcuts}>
-      {hints.map(({ key, label, active, context }) => (
+      {hints.map(({ key, label, active, context, gesture }) => (
         <li key={key} className={active ? 'is-active' : undefined} data-context={context}>
-          <kbd>{key}</kbd>
+          {gesture ? <span className="shortcut-gesture">{key}</span> : (
+            <span className="shortcut-keys">
+              {key.split(' ').map((part) => part === '+' || part === '/'
+                ? <span key={part}>{part}</span>
+                : <kbd key={part}>{part}</kbd>)}
+            </span>
+          )}
           <span>{label}</span>
         </li>
       ))}

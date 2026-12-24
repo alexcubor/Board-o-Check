@@ -38,9 +38,12 @@ function registerBoardDrag(origin, currentWindow) {
   const jobs = new Map()
 
   function authorized(event) {
-    const contents = currentWindow()?.webContents
+    const window = currentWindow()
+    if (!window || window.isDestroyed()) return false
+    const contents = window.webContents
+    if (contents.isDestroyed() || contents !== event.sender) return false
     const frame = event.senderFrame
-    return contents && frame && contents === event.sender && frame === contents.mainFrame && frame.url.startsWith(origin + '/')
+    return frame && !frame.isDestroyed() && frame === contents.mainFrame && frame.url.startsWith(origin + '/')
   }
 
   let stopWatching = () => {}

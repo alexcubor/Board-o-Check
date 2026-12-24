@@ -20,7 +20,7 @@ export function PenOverlay({ path, cursor, camera, selected, draft, paint, strok
   return (
     <svg className="pen-overlay" aria-hidden="true">
       <g transform={`scale(${camera.zoom}) translate(${-camera.x} ${-camera.y})`}>
-        {paint && <path d={data} fill={path.closed ? fill ?? 'none' : 'none'} stroke={stroke} strokeWidth={weight}
+        {paint && <path d={data} fill={fill ?? 'none'} stroke={stroke} strokeWidth={weight}
           strokeLinecap="round" strokeLinejoin="round" />}
         <path className="pen-outline" d={data} vectorEffect="non-scaling-stroke" />
         {tail && <path className="pen-tail" d={tail} vectorEffect="non-scaling-stroke" />}

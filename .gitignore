@@ -7,7 +7,7 @@ dist
 .env
 .env.*
 !.env.example
-board.json
+Board.json
 Холсты/
 Вне холстов/
 /public/models/mobile-sam/

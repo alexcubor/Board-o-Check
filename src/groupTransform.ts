@@ -15,11 +15,13 @@ function worldBounds(layer: LayerItem, parent?: CanvasItem): Bounds {
 
 export function selectionGroup(ids: Set<string>, canvases: CanvasItem[], layers: LayerItem[]): SelectionGroup | undefined {
   const parents = new Map(canvases.map((canvas) => [canvas.id, canvas]))
-  const selectedCanvases = canvases.filter(({ id }) => ids.has(id))
+  const selectedCanvases = canvases.filter(({ id, locked }) => !locked && ids.has(id))
   const selectedLayers: GroupLayer[] = []
   const boxes: Bounds[] = [...selectedCanvases]
   for (const layer of layers) {
+    if (layer.locked) continue
     const parent = layer.canvasId === null ? undefined : parents.get(layer.canvasId)
+    if (parent?.locked) continue
     if (parent && ids.has(parent.id)) {
       selectedLayers.push({ layer, parent })
     } else if (ids.has(layer.id) && !layer.hidden) {

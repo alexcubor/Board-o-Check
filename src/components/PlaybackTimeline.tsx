@@ -1,4 +1,4 @@
-import type { CSSProperties, MouseEvent } from 'react'
+import { useRef, type CSSProperties, type MouseEvent, type PointerEvent } from 'react'
 import { strings } from '../i18n'
 import type { CacheRange } from '../videoFrames'
 
@@ -11,7 +11,8 @@ type Props = {
   cached: CacheRange[]
   frameError: boolean
   onStep: (direction: -1 | 1) => void
-  onSeek: (time: number) => void
+  snapPoints?: number[]
+  onSeek: (time: number, exact?: boolean) => void
   onScrubStart?: () => void
   onScrubEnd?: () => void
   hideReadout?: boolean
@@ -39,7 +40,29 @@ export function PlaybackReadout(props: Readout) {
   </span>
 }
 
-export function PlaybackTimeline({ time, duration, extent = duration, frame, frameCount, cached, frameError, onStep, onSeek, onScrubStart, onScrubEnd, hideReadout, onMenu }: Props) {
+export function PlaybackTimeline({ time, duration, extent = duration, snapPoints, frame, frameCount, cached, frameError, onStep, onSeek, onScrubStart, onScrubEnd, hideReadout, onMenu }: Props) {
+  const drag = useRef<number | null>(null)
+  function scrub(event: PointerEvent<HTMLInputElement>) {
+    const input = event.currentTarget
+    const box = input.getBoundingClientRect()
+    const thumb = parseFloat(getComputedStyle(input).getPropertyValue('--thumb-size'))
+    const width = box.width - thumb
+    if (width <= 0) return
+    const raw = Math.max(0, Math.min(duration, (event.clientX - box.left - thumb / 2) * extent / width))
+    let nearest: number | undefined
+    if (event.shiftKey && snapPoints) {
+      let distance = 10 * extent / width
+      for (const point of snapPoints) {
+        const delta = Math.abs(point - raw)
+        if (delta <= distance) {
+          nearest = point
+          distance = delta
+        }
+      }
+    }
+    onSeek(nearest ?? raw, nearest !== undefined)
+  }
+
   const shown = Math.min(time, duration)
   const { label, frameLabel } = timeLabels({ time, duration, frame, frameCount })
   const ranges = duration ? cached.flatMap(([start, end]) => start < duration ? [[start, Math.min(end, duration)]] : []) : []
@@ -81,8 +104,20 @@ export function PlaybackTimeline({ time, duration, extent = duration, frame, fra
           event.stopPropagation()
           event.currentTarget.setPointerCapture(event.pointerId)
           onScrubStart?.()
+          if (snapPoints) {
+            event.preventDefault()
+            event.currentTarget.focus({ preventScroll: true })
+            drag.current = event.pointerId
+            scrub(event)
+          }
         }}
-        onLostPointerCapture={onScrubEnd}
+        onPointerMove={(event) => {
+          if (drag.current === event.pointerId) scrub(event)
+        }}
+        onLostPointerCapture={() => {
+          drag.current = null
+          onScrubEnd?.()
+        }}
       />
       {!hideReadout && <PlaybackReadout time={time} duration={duration} frame={frame} frameCount={frameCount} />}
       {frameError && <span className="playback-error" role="status">{strings.videoFrameError}</span>}

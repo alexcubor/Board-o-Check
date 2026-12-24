@@ -1,10 +1,28 @@
+import { trackedBounds, type Bounds } from './geometry'
 import { TRACKING_FPS, readTrackingMedia, trackingOffset, trackingSources, trackingVideo } from './layerTracking'
 import type { BoardDocument, LayerItem, LayerTracking, TrackingSample } from './types'
 import { frameIndex, frameTime } from './videoFrames'
 
 const controls = new WeakMap<LayerTracking, number[]>()
 
-export function motionOffset(track: LayerTracking, time: number) {
+export function frameOffset(layer: Bounds, frame: Bounds) {
+  return {
+    x: frame.x - layer.x + (frame.width - layer.width) / 2,
+    y: frame.y - layer.y + frame.height - layer.height,
+    scale: frame.width / layer.width,
+    scaleY: frame.height / layer.height,
+  }
+}
+
+export function sampleOffset(layer: LayerItem, sample: TrackingSample) {
+  const [, x, y, scale, scaleY] = sample
+  return layer.tracking?.manual
+    ? frameOffset(layer, { x, y, width: scale!, height: scaleY! })
+    : { x, y, scale, scaleY }
+}
+
+export function motionOffset(layer: LayerItem, time: number) {
+  const track = layer.tracking!
   let local = track.version === 3 ? time : time * TRACKING_FPS
   if (track.manual) local = Math.max(local, track.samples[0]?.[0] ?? 0)
   const { easing } = track
@@ -25,7 +43,10 @@ export function motionOffset(track: LayerTracking, time: number) {
       if (out || incoming) local = start + (end - start) * curve
     }
   }
-  return trackingOffset(track.samples, local)
+  const pose = trackingOffset(track.samples, local)
+  return track.manual && track.samples.length
+    ? frameOffset(layer, { x: pose.x, y: pose.y, width: pose.scale!, height: pose.scaleY! })
+    : pose
 }
 
 export function clipClock(viewport: HTMLElement, id: string) {
@@ -69,10 +90,19 @@ export function animationClock(layer: LayerItem, doc: BoardDocument, viewport: H
 export function recordKey(layer: LayerItem, time: number, dx: number, dy: number): LayerItem {
   const tracking = layer.tracking
   if (!tracking?.recording || !(dx || dy)) return layer
-  const { x, y, scale } = motionOffset(tracking, time)
+  const frame = trackedBounds(layer, motionOffset(layer, time))
+  return recordFrame(layer, time, { ...frame, x: frame.x + dx, y: frame.y + dy })
+}
+
+export function recordFrame(layer: LayerItem, time: number, frame: Bounds): LayerItem {
+  const tracking = layer.tracking!
+  const pose = tracking.manual
+    ? { x: frame.x, y: frame.y, scale: frame.width, scaleY: frame.height }
+    : frameOffset(layer, frame)
+  const { x, y, scale, scaleY } = pose
   const nearest = tracking.samples.find(([stamp]) => Math.abs(stamp - time) <= 0.000002)
   const stamp = nearest?.[0] ?? time
-  const key: TrackingSample = [stamp, x + dx, y + dy, scale ?? 1]
+  const key: TrackingSample = [stamp, x, y, scale, scaleY]
   const samples = [...tracking.samples.filter(([at]) => at !== stamp), key].sort((a, b) => a[0] - b[0])
   const observations = tracking.observations && [...new Set([...tracking.observations, stamp])].sort((a, b) => a - b)
   return { ...layer, tracking: { ...tracking, samples, observations } }
@@ -86,9 +116,9 @@ export function moveKeys(track: LayerTracking, selected: Set<number>, dx: number
   const deltas = control.map(([time]): TrackingSample => selected.has(time) ? [time, dx, dy] : [time, 0, 0])
   return {
     ...track,
-    samples: track.samples.map(([time, x, y, scale]): TrackingSample => {
+    samples: track.samples.map(([time, x, y, ...size]): TrackingSample => {
       const offset = trackingOffset(deltas, Math.max(time, deltas[0][0]))
-      return scale === undefined ? [time, x + offset.x, y + offset.y] : [time, x + offset.x, y + offset.y, scale]
+      return [time, x + offset.x, y + offset.y, ...size]
     }),
   }
 }

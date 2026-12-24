@@ -4,9 +4,9 @@ import { layerBounds } from './layerTracking'
 import { SNAP_DISTANCE, snapMove, type SnapGuide } from './snapping'
 import type { BoardTool } from './eraser'
 import type { Camera, CanvasItem, LayerItem, PathNode, Point } from './types'
-import { mapNodes, nearestCurve, pathBox, splitPath, worldNodes } from './vector'
+import { contours, mapNodes, nearestCurve, pathBox, splitPath, worldNodes } from './vector'
 
-export type PenPath = { id?: string; canvasId: string | null; nodes: PathNode[]; closed: boolean }
+export type PenPath = { id?: string; contour?: number; canvasId: string | null; nodes: PathNode[]; closed: boolean }
 
 type Drag = {
   pointer: number
@@ -112,6 +112,7 @@ export function usePen(options: Options) {
   const drag = useRef<Drag | null>(null)
   const pending = useRef<PenPath | null>(null)
   const chosen = useRef(new Set<number>())
+  const activePart = useRef<{ id: string; index: number } | undefined>(undefined)
   const [path, setPath] = useState<PenPath | null>(null)
   const [preview, setPreview] = useState<PenPath | null>(null)
   const [marquee, setMarquee] = useState<Bounds>()
@@ -130,12 +131,30 @@ export function usePen(options: Options) {
     setSelected(indices)
   }
 
-  function fromLayer() {
+  function layerPaths(): PenPath[] {
     const { layer, canvases } = state.current
-    if (!layer?.vector) return
+    if (!layer?.vector) return []
     const parent = canvases.find(({ id }) => id === layer.canvasId)
-    const box = pathBox(layer, { ...layer, x: layer.x + (parent?.x ?? 0), y: layer.y + (parent?.y ?? 0) })
-    return { id: layer.id, canvasId: layer.canvasId, nodes: worldNodes(layer.vector, box), closed: layer.vector.closed }
+    const box = pathBox(layer, layerBounds(layer, parent))
+    const vector = layer.vector
+    return contours(vector).map((part, contour) => ({
+      id: layer.id, canvasId: layer.canvasId, contour,
+      nodes: worldNodes(vector, box, part.nodes), closed: part.closed,
+    }))
+  }
+
+  function fromLayer(point?: Point) {
+    const parts = layerPaths()
+    const active = activePart.current
+    const current = parts.find((part) => part.id === active?.id && part.contour === active?.index) ?? parts[0]
+    if (!point || parts.length < 2) return current
+    const tolerance = 7 / state.current.camera.current.zoom
+    const next = parts.find((part) => part.nodes.some(({ at }) => distance(at, point) <= tolerance))
+      ?? parts.find((part) => nearestCurve(part.nodes, part.closed, point, tolerance))
+    if (!next || next === current) return current
+    activePart.current = { id: next.id!, index: next.contour! }
+    select(new Set())
+    return next
   }
 
   function position(event: { clientX: number; clientY: number }) {
@@ -152,12 +171,17 @@ export function usePen(options: Options) {
     path.nodes.forEach(({ at }, index) => {
       if (!moving?.has(index)) add(at)
     })
+    for (const part of layerPaths()) {
+      if (part.id === path.id && part.contour !== path.contour) part.nodes.forEach(({ at }) => add(at))
+    }
     for (const layer of layers) {
       if (layer.hidden || layer.id === path.id || layer.canvasId !== path.canvasId) continue
       const box = layerBounds(layer, parent)
       targets.push(box)
       if (layer.vector) {
-        for (const { at } of worldNodes(layer.vector, pathBox(layer, box))) add(at)
+        for (const part of contours(layer.vector)) {
+          for (const { at } of worldNodes(layer.vector, pathBox(layer, box), part.nodes)) add(at)
+        }
       }
     }
     const { box, guides } = snapMove({ ...point, width: 0, height: 0 }, targets, SNAP_DISTANCE / camera.current.zoom, axis)
@@ -183,9 +207,9 @@ export function usePen(options: Options) {
 
   function doubleClick(event: { clientX: number; clientY: number }) {
     if (draft.current || drag.current) return false
-    const path = fromLayer()
-    if (!path || path.closed) return false
     const point = position(event)
+    const path = fromLayer(point)
+    if (!path || path.closed) return false
     const tolerance = 7 / state.current.camera.current.zoom
     const index = path.nodes.findIndex(({ at }) => distance(at, point) <= tolerance)
     if (index < 0 || (index !== 0 && index !== path.nodes.length - 1)) return false
@@ -205,7 +229,7 @@ export function usePen(options: Options) {
     if (event.button !== 0 || drag.current) return
     const point = position(event)
     const drawing = draft.current
-    const current = drawing ?? fromLayer()
+    const current = drawing ?? fromLayer(point)
     const tolerance = 7 / camera.current.zoom
     if (current) {
       const index = current.nodes.findIndex(({ at }) => distance(at, point) <= tolerance)
@@ -459,7 +483,9 @@ export function usePen(options: Options) {
   }, [])
 
   const active = options.tool === 'pen' && (!options.suspended || Boolean(drag.current))
-  return { active, down, doubleClick, hover, path: active ? preview ?? path ?? fromLayer() : undefined,
+  const current = active ? preview ?? path ?? fromLayer() : undefined
+  const others = current?.id ? layerPaths().filter((part) => part.contour !== current.contour) : []
+  return { active, down, doubleClick, hover, path: current, others,
     draft: active ? path : null, preview, cursor, selected, marquee, clearHover: () => {
       setCursor(null)
       if (!drag.current) state.current.onGuides([])

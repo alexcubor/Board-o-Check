@@ -1,7 +1,7 @@
 import { paintText } from './text'
-import { pathData } from './vector'
+import { contours, pathData } from './vector'
 import { eraserBands, type EraseStroke } from './eraser'
-import type { Bounds, fitLayerMedia } from './geometry'
+import { fitLayerContent, layerUsesCoverFit, type Bounds, type fitLayerMedia } from './geometry'
 import { strings } from './i18n'
 import type { LayerItem } from './types'
 
@@ -33,6 +33,17 @@ export async function layerPixels(layer: LayerItem, media: Media, source: Raster
   return raster
 }
 
+export function cropPixels(layer: LayerItem, media: Media, parent?: Bounds) {
+  const fit = fitLayerContent(layer, media.width, media.height, Boolean(parent && layerUsesCoverFit(layer, parent)), layer.mediaCrop)
+  const x = (layer.x - fit.x) / fit.scale
+  const y = (layer.y - fit.y) / fit.scale
+  const width = layer.width / fit.scale
+  const height = layer.height / fit.scale
+  const output = surface(Math.max(1, Math.round(width)), Math.max(1, Math.round(height)))
+  output.drawImage(media.source, x, y, width, height, 0, 0, output.canvas.width, output.canvas.height)
+  return output
+}
+
 function videoFrame(video: HTMLVideoElement): Media {
   const { videoWidth: width, videoHeight: height } = video
   const frame = surface(width, height)
@@ -51,16 +62,31 @@ export async function loadMedia(layer: LayerItem, { mediaUrls, viewport, capture
     const width = Math.max(1, Math.round(vector.width))
     const height = Math.max(1, Math.round(vector.height))
     const context = surface(width, height)
-    const path = new Path2D(pathData(vector.nodes, vector.closed))
-    if (vector.fill && vector.closed) {
-      context.fillStyle = vector.fill
-      context.fill(path)
-    }
-    context.lineWidth = vector.weight
+    context.scale(width / vector.width, height / vector.height)
     context.lineCap = 'round'
     context.lineJoin = 'round'
-    context.strokeStyle = vector.stroke
-    context.stroke(path)
+    for (const part of contours(vector)) {
+      context.save()
+      if (part.clip) {
+        context.beginPath()
+        context.rect(part.clip.x, part.clip.y, part.clip.width, part.clip.height)
+        context.clip()
+      }
+      context.globalAlpha = part.opacity ?? 1
+      if (part.blendMode && part.blendMode !== 'normal') context.globalCompositeOperation = part.blendMode
+      if (part.blur) context.filter = `blur(${part.blur}px)`
+      const path = new Path2D(pathData(part.nodes, part.closed))
+      if (part.fill) {
+        context.fillStyle = part.fill
+        context.fill(path)
+      }
+      if (part.weight > 0) {
+        context.lineWidth = part.weight
+        context.strokeStyle = part.stroke
+        context.stroke(path)
+      }
+      context.restore()
+    }
     return { source: context.canvas, width, height }
   }
   const url = mediaUrls[layer.mediaId ?? layer.id]

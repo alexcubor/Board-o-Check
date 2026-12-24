@@ -11,7 +11,7 @@ const RADIUS = 7
 const SEARCH = 15
 const PATCH_WIDTH = RADIUS * 2 + 1
 
-export type TrackingOffset = { x: number; y: number; scale?: number }
+export type TrackingOffset = { x: number; y: number; scale?: number; scaleY?: number }
 type Source = { layer: LayerItem; parent?: CanvasItem }
 type MediaElement = HTMLImageElement | HTMLVideoElement
 export type TrackSource = Source & { media: MediaElement; mask?: HTMLImageElement; frame?: HTMLCanvasElement }
@@ -246,11 +246,16 @@ export function trackingOffset(samples: TrackingSample[], frame: number): Tracki
     if (samples[middle][0] <= frame) low = middle
     else high = middle - 1
   }
-  const [time, x, y, scale = 1] = samples[low]
+  const [time, x, y, scale = 1, scaleY = scale] = samples[low]
   const next = samples[low + 1]
-  if (!next) return { x, y, scale }
+  if (!next) return { x, y, scale, scaleY }
   const fraction = (frame - time) / (next[0] - time)
-  return { x: x + (next[1] - x) * fraction, y: y + (next[2] - y) * fraction, scale: scale + ((next[3] ?? 1) - scale) * fraction }
+  return {
+    x: x + (next[1] - x) * fraction,
+    y: y + (next[2] - y) * fraction,
+    scale: scale + ((next[3] ?? 1) - scale) * fraction,
+    scaleY: scaleY + ((next[4] ?? next[3] ?? 1) - scaleY) * fraction,
+  }
 }
 
 export function deletePoints(tracking: LayerTracking, times: Set<number>): LayerTracking {
@@ -287,8 +292,8 @@ export function deletePoints(tracking: LayerTracking, times: Set<number>): Layer
     const [time] = sample
     while (index < intervals.length && time >= intervals[index][1]) index++
     if (index >= intervals.length || time <= intervals[index][0]) return sample
-    const { x, y, scale } = trackingOffset(kept, Math.max(time, kept[0][0]))
-    return [time, x, y, scale ?? 1]
+    const { x, y, scale, scaleY } = trackingOffset(kept, Math.max(time, kept[0][0]))
+    return [time, x, y, scale ?? 1, scaleY ?? 1]
   })
   return { ...tracking, id, samples, easing, observations: kept.map(([time]) => time) }
 }

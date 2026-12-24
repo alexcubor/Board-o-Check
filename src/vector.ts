@@ -1,5 +1,5 @@
 import { uncroppedMediaBox, type Bounds } from './geometry'
-import type { CanvasItem, LayerItem, PathNode, Point, VectorPath } from './types'
+import { isBlendMode, type CanvasItem, type LayerItem, type PathNode, type Point, type VectorContour, type VectorPath } from './types'
 
 export const STROKE = '#5079d8'
 export const WEIGHT = 2
@@ -43,62 +43,65 @@ function rectangle(points: PathNode[], closed: boolean, weight: number) {
   return { x: left - radius, y: top - radius, width: right - left + weight, height: bottom - top + weight }
 }
 
-export function rectBounds(layer: LayerItem) {
-  const path = layer.vector
-  if (!path || layer.mediaCrop) return
-  const rect = rectangle(path.nodes, path.closed, path.weight)
-  if (!rect) return
-  const sx = layer.width / path.width
-  const sy = layer.height / path.height
-  return {
-    x: layer.x + rect.x * sx, y: layer.y + rect.y * sy,
-    width: rect.width * sx, height: rect.height * sy,
-  }
-}
-
 export function frameFill(layer: LayerItem | undefined, canvas: CanvasItem) {
   const path = layer?.vector
-  if (!layer || !path?.fill || path.fill !== path.stroke ||
+  if (!layer || !path?.fill || path.contours || path.fill !== path.stroke ||
     layer.radius || layer.blur || layer.tracking || (layer.opacity ?? 1) !== 1 ||
     layer.blendMode !== 'normal') return
-  const rect = rectBounds(layer)
+  const rect = rectangle(path.nodes, path.closed, path.weight)
   const tolerance = 0.000001
-  if (rect && rect.x <= tolerance && rect.y <= tolerance &&
-    rect.x + rect.width >= canvas.width - tolerance &&
-    rect.y + rect.height >= canvas.height - tolerance) return path.fill
+  if (rect && !layer.mediaCrop && rect.x <= tolerance && rect.y <= tolerance &&
+    rect.width >= path.width - tolerance && rect.height >= path.height - tolerance &&
+    layer.x <= tolerance && layer.y <= tolerance &&
+    layer.x + layer.width >= canvas.width - tolerance &&
+    layer.y + layer.height >= canvas.height - tolerance) return path.fill
 }
 
 export function pathBox(layer: LayerItem, box: Bounds): Bounds {
   return layer.mediaCrop ? uncroppedMediaBox(box, layer.mediaCrop) : box
 }
 
-export function worldNodes(path: VectorPath, box: Bounds) {
-  return mapNodes(path.nodes, ({ x, y }) => ({
+export function contours(path: VectorPath): VectorContour[] {
+  return path.contours ? [path, ...path.contours] : [path]
+}
+
+export function worldNodes(path: VectorPath, box: Bounds, nodes = path.nodes) {
+  return mapNodes(nodes, ({ x, y }) => ({
     x: box.x + x * box.width / path.width, y: box.y + y * box.height / path.height,
   }))
 }
 
-export function placePath(nodes: PathNode[], closed: boolean, style?: VectorPath) {
+export function placePath(nodes: PathNode[], closed: boolean, style?: VectorContour) {
   const scale = style?.weight ?? WEIGHT
-  const rect = rectangle(nodes, closed, scale)
-  const padding = Math.ceil(scale / 2) + 1
-  let left = Infinity
-  let top = Infinity
-  let right = -Infinity
-  let bottom = -Infinity
-  for (const { at, incoming, outgoing } of nodes) {
-    for (const point of [at, incoming, outgoing]) {
-      if (!point) continue
-      left = Math.min(left, point.x)
-      top = Math.min(top, point.y)
-      right = Math.max(right, point.x)
-      bottom = Math.max(bottom, point.y)
+  const points = nodes.map(({ at }) => at)
+  const count = closed ? nodes.length : nodes.length - 1
+  for (let index = 0; index < count; index++) {
+    const from = nodes[index]
+    const to = nodes[(index + 1) % nodes.length]
+    if (!from.outgoing && !to.incoming) continue
+    for (const axis of ['x', 'y'] as const) {
+      const start = from.at[axis]
+      const first = (from.outgoing ?? from.at)[axis]
+      const second = (to.incoming ?? to.at)[axis]
+      const end = to.at[axis]
+      const a = end - 3 * second + 3 * first - start
+      const b = 2 * (second - 2 * first + start)
+      const c = first - start
+      const discriminant = b * b - 4 * a * c
+      if (discriminant < 0) continue
+      const root = Math.sqrt(discriminant)
+      const times = a ? [(-b - root) / (2 * a), (-b + root) / (2 * a)] : b ? [-c / b] : []
+      for (const t of times) {
+        if (t > 0 && t < 1) points.push(splitCurve(from, to, t).at)
+      }
     }
   }
-  const x = rect?.x ?? Math.floor(left - padding)
-  const y = rect?.y ?? Math.floor(top - padding)
-  const width = rect?.width ?? Math.ceil(right + padding) - x
-  const height = rect?.height ?? Math.ceil(bottom + padding) - y
+  const xs = points.map(({ x }) => x)
+  const ys = points.map(({ y }) => y)
+  const x = Math.min(...xs) - scale / 2
+  const y = Math.min(...ys) - scale / 2
+  const width = Math.max(...xs) - x + scale / 2
+  const height = Math.max(...ys) - y + scale / 2
   const vector: VectorPath = {
     nodes: mapNodes(nodes, (point) => ({ x: point.x - x, y: point.y - y })),
     closed, width, height, stroke: style?.stroke ?? STROKE, weight: scale, fill: style?.fill,
@@ -106,9 +109,90 @@ export function placePath(nodes: PathNode[], closed: boolean, style?: VectorPath
   return { x, y, width, height, vector }
 }
 
-export function pathShape(path: Pick<VectorPath, 'nodes' | 'closed'>, canvas?: CanvasItem, layer?: LayerItem) {
+function packPaths(paths: VectorContour[], bounds: Bounds[]) {
+  const x = Math.min(...bounds.map((box) => box.x))
+  const y = Math.min(...bounds.map((box) => box.y))
+  const width = Math.max(...bounds.map((box) => box.x + box.width)) - x
+  const height = Math.max(...bounds.map((box) => box.y + box.height)) - y
+  const [first, ...rest] = paths.map((path) => ({
+    ...path,
+    nodes: mapNodes(path.nodes, (point) => ({ x: point.x - x, y: point.y - y })),
+    clip: path.clip && { ...path.clip, x: path.clip.x - x, y: path.clip.y - y },
+  }))
+  const vector: VectorPath = { ...first, width, height, contours: rest.length ? rest : undefined }
+  return { x, y, width, height, vector }
+}
+
+export function layerPaths(layer: LayerItem, frame: Bounds) {
+  const path = layer.vector!
+  const box = pathBox(layer, frame)
+  const sx = box.width / path.width
+  const sy = box.height / path.height
+  return contours(path).map(({ nodes, closed, stroke, weight, fill, opacity, blendMode, blur, clip }) => ({
+    nodes: worldNodes(path, box, nodes), closed, stroke, fill, weight: weight * sx,
+    opacity: (opacity ?? 1) * (layer.opacity ?? 1),
+    blendMode: layer.blendMode === 'normal' ? blendMode : layer.blendMode,
+    blur: (blur ?? 0) * sx + (layer.blur ?? 0),
+    clip: layer.mediaCrop ? frame : clip && {
+      x: box.x + clip.x * sx, y: box.y + clip.y * sy, width: clip.width * sx, height: clip.height * sy,
+    },
+  }))
+}
+
+export function mergeVectors(layers: LayerItem[], canvases: CanvasItem[]) {
+  const top = layers[layers.length - 1]
+  const canvasId = layers.every((layer) => layer.canvasId === top.canvasId) ? top.canvasId : null
+  const hidden = layers.every((layer) => layer.hidden)
+  const paths: VectorContour[] = []
+  const bounds: Bounds[] = []
+  for (const layer of layers) {
+    if (layer.hidden && !hidden) continue
+    const parent = canvasId === null ? canvases.find(({ id }) => id === layer.canvasId) : undefined
+    const frame = {
+      x: layer.x + (parent?.x ?? 0), y: layer.y + (parent?.y ?? 0),
+      width: layer.width, height: layer.height,
+    }
+    const parts = layerPaths(layer, frame)
+    paths.push(...parts)
+    const padding = 3 * (layer.blur ?? 0)
+    bounds.push({ x: frame.x - padding, y: frame.y - padding, width: frame.width + 2 * padding, height: frame.height + 2 * padding })
+  }
+  return { ...packPaths(paths, bounds), canvasId, hidden, kind: 'vector' as const,
+    id: crypto.randomUUID(), name: top.name, blendMode: 'normal' as const }
+}
+
+export function vectorWeight(layer: LayerItem, weight: number) {
+  const vector = layer.vector!
+  if (layer.mediaCrop) {
+    const local = weight * vector.width / pathBox(layer, layer).width
+    return { ...layer, vector: { ...vector, weight: local,
+      contours: vector.contours?.map((part) => ({ ...part, weight: local })) } }
+  }
+  const parts = layerPaths({ ...layer, opacity: undefined, blendMode: 'normal', blur: undefined }, layer)
+    .map((part) => ({ ...part, weight }))
+  const bounds = parts.map((part) => part.clip ?? placePath(part.nodes, part.closed, part))
+  return { ...layer, ...packPaths(parts, bounds) }
+}
+
+export type Paint = 'fill' | 'stroke'
+export type ColorPreview = { id: string; color: string; paint?: Paint }
+
+export function vectorPaint(path: VectorPath, key: Paint, color: string) {
+  const value = key === 'fill' && color.length === 9 && color.endsWith('00') ? undefined : color
+  const paint = { [key]: value }
+  return { ...path, ...paint, contours: path.contours?.map((part) => ({ ...part, ...paint })) }
+}
+
+export function pathShape(path: Pick<VectorPath, 'nodes' | 'closed'> & { contour?: number }, canvas?: CanvasItem, layer?: LayerItem) {
   const nodes = mapNodes(path.nodes, ({ x, y }) => ({ x: x - (canvas?.x ?? 0), y: y - (canvas?.y ?? 0) }))
   const before = layer?.vector
+  if (layer && before?.contours) {
+    const parts = layerPaths({ ...layer, opacity: undefined, blendMode: 'normal', blur: undefined }, layer)
+    const index = path.contour ?? 0
+    if (nodes.length < 2) parts.splice(index, 1)
+    else parts[index] = { ...parts[index], nodes, closed: path.closed }
+    return packPaths(parts, parts.map((part) => part.clip ?? placePath(part.nodes, part.closed, part)))
+  }
   if (before && layer.mediaCrop) {
     const box = pathBox(layer, layer)
     return { vector: { ...before, closed: path.closed, nodes: mapNodes(nodes, ({ x, y }) => ({
@@ -124,14 +208,20 @@ export function readVector(value: unknown): VectorPath | undefined {
   const path = value as VectorPath
   const size = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n > 0
   const point = (p: Point | undefined) => p && Number.isFinite(p.x) && Number.isFinite(p.y)
-  const color = (s: unknown) => typeof s === 'string' && /^#[\da-f]{6}$/i.test(s)
-  if (!size(path.width) || !size(path.height) || !size(path.weight) || !color(path.stroke) ||
-    (path.fill !== undefined && !color(path.fill)) || typeof path.closed !== 'boolean' ||
-    !Array.isArray(path.nodes) || path.nodes.length < (path.closed ? 3 : 2) ||
-    !path.nodes.every((node) => node && point(node.at) &&
+  const color = (s: unknown) => typeof s === 'string' && /^#[\da-f]{6}([\da-f]{2})?$/i.test(s)
+  const valid = (path: VectorContour) => path && Number.isFinite(path.weight) && path.weight >= 0 && color(path.stroke) &&
+    (path.fill === undefined || color(path.fill)) && typeof path.closed === 'boolean' &&
+    (path.opacity === undefined || (Number.isFinite(path.opacity) && path.opacity >= 0 && path.opacity <= 1)) &&
+    (path.blendMode === undefined || isBlendMode(path.blendMode)) &&
+    (path.blur === undefined || (Number.isFinite(path.blur) && path.blur >= 0)) &&
+    (!path.clip || (point(path.clip) && size(path.clip.width) && size(path.clip.height))) &&
+    Array.isArray(path.nodes) && path.nodes.length >= (path.closed ? 3 : 2) &&
+    path.nodes.every((node) => node && point(node.at) &&
       (node.incoming === undefined || point(node.incoming)) && (node.outgoing === undefined || point(node.outgoing)) &&
-      (node.split === undefined || typeof node.split === 'boolean'))) return
-  return path
+      (node.split === undefined || typeof node.split === 'boolean'))
+  if (!size(path.width) || !size(path.height) || !valid(path)) return
+  if (path.contours !== undefined && (!Array.isArray(path.contours) || !path.contours.every(valid))) return
+  return path.contours || path.clip || path.opacity !== undefined ? path : placePath(path.nodes, path.closed, path).vector
 }
 
 const mix = (a: Point, b: Point, t: number): Point => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t })

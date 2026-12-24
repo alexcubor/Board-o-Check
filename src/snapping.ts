@@ -1,4 +1,4 @@
-import { resizeBounds, resizeDirections, scaleBounds, type Bounds } from './geometry'
+import { resizeBounds, resizeDirections, type Bounds } from './geometry'
 import type { Handle } from './types'
 
 export const SNAP_DISTANCE = 6
@@ -51,7 +51,7 @@ export function snapMove(box: Bounds, targets: Bounds[], distance: number, axis?
   return { box: snapped, guides }
 }
 
-export function snapResize(box: Bounds, handle: Handle, targets: Bounds[], distance: number, proportional: boolean, centered = false) {
+export function snapResize(box: Bounds, handle: Handle, targets: Bounds[], distance: number, proportional: boolean, centered = false, origin = box) {
   const direction = resizeDirections(handle)
   const movingEdge = (bounds: Bounds, axis: Axis) => axisPoints(bounds, axis)[direction[axis] + 1]
   const x = direction.x ? nearestMatch([movingEdge(box, 'x')], targets, 'x', distance) : undefined
@@ -64,7 +64,21 @@ export function snapResize(box: Bounds, handle: Handle, targets: Bounds[], dista
     const adjustmentY = y ? y.offset * direction.y / box.height : Infinity
     const adjustment = Math.abs(adjustmentX) <= Math.abs(adjustmentY) ? adjustmentX : adjustmentY
     if (!direction.x || !direction.y || Math.abs(adjustment) * Math.max(box.width, box.height) <= distance) {
-      snapped = scaleBounds(box, handle, 1 + adjustment * (centered ? 2 : 1), centered)
+      const horizontal = adjustment === adjustmentX
+      const axis = horizontal ? 'x' : 'y'
+      const match = horizontal ? x! : y!
+      const anchor = axisPoints(origin, axis)[centered ? 1 : 1 - direction[axis]]
+      const length = Math.abs(match.position - anchor) * (centered ? 2 : 1)
+      const scale = length / (horizontal ? origin.width : origin.height)
+      if (scale * Math.min(origin.width, origin.height) >= 1) {
+        const width = horizontal ? length : length * (origin.width / origin.height)
+        const height = horizontal ? length * (origin.height / origin.width) : length
+        snapped = {
+          x: origin.x + (origin.width - width) * (centered ? 0.5 : (1 - direction.x) / 2),
+          y: origin.y + (origin.height - height) * (centered ? 0.5 : (1 - direction.y) / 2),
+          width, height,
+        }
+      }
     }
   } else {
     snapped = resizeBounds(box, handle, x?.offset ?? 0, y?.offset ?? 0, centered)

@@ -1,3 +1,4 @@
+import { trackedBounds, type Bounds } from './geometry'
 import { readText } from './text'
 import { readVector } from './vector'
 import { readRadius } from './corners'
@@ -8,14 +9,6 @@ import { isBlendMode, type BlendMode, type CanvasItem, type CanvasVariant, type 
 const STORAGE_KEY = 'board:canvases'
 const LAYER_KEY = 'board:layers'
 const LEGACY_VIDEO_KEY = 'board:videos'
-
-export function hasSavedBoard() {
-  try {
-    return [STORAGE_KEY, LAYER_KEY, LEGACY_VIDEO_KEY].some((key) => localStorage.getItem(key) !== null)
-  } catch {
-    return false
-  }
-}
 
 function readBlur(value: unknown) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
@@ -48,8 +41,10 @@ export function readCanvas(value: unknown): CanvasItem | null {
   }
   return {
     ...value,
+    sourcePath: typeof value.sourcePath === 'string' && value.sourcePath.startsWith('/') ? value.sourcePath : undefined,
     blur: readBlur(value.blur),
     radius: readRadius(value.radius),
+    locked: value.locked === true || undefined,
     hidden: value.hidden === true || undefined,
     opacity: Number.isFinite(value.opacity) ? Math.min(1, Math.max(0, value.opacity!)) : undefined,
     blendMode: isBlendMode(value.blendMode) ? value.blendMode : undefined,
@@ -129,17 +124,20 @@ function readLiquifyMesh(value: unknown): LayerItem['liquifyMesh'] {
   }
 }
 
-function readTracking(value: unknown): LayerTracking | undefined {
+function readTracking(value: unknown, layer: Bounds): LayerTracking | undefined {
   if (!value || typeof value !== 'object') return
   const { id, samples, observations, easing, pivot, version, ground, exclude, settings, sourceFps, clockId, manual, recording } = value as LayerTracking
   if (typeof id !== 'string' || !Array.isArray(samples)) return
   const valid: TrackingSample[] = []
   for (const sample of samples) {
-    if (!Array.isArray(sample) || (sample.length !== 3 && sample.length !== 4) ||
-      !sample.every(Number.isFinite) || (sample.length === 4 && !((sample[3] ?? 0) > 0)) ||
+    if (!Array.isArray(sample) || (sample.length < 3 || sample.length > 5) ||
+      !sample.every(Number.isFinite) || (sample.slice(3).some((value) => value! <= 0)) ||
       (version !== 3 && !Number.isSafeInteger(sample[0])) || sample[0] < 0 ||
       sample[0] <= (valid.at(-1)?.[0] ?? -1)) continue
-    valid.push(sample)
+    if (manual && sample.length < 5) {
+      const frame = trackedBounds(layer, { x: sample[1], y: sample[2], scale: sample[3] })
+      valid.push([sample[0], frame.x, frame.y, frame.width, frame.height])
+    } else valid.push(sample)
   }
   const keys = new Set(Array.isArray(observations) ? observations : valid.map(([time]) => time))
   const curves = easing && typeof easing === 'object' && Object.entries<unknown>(easing).flatMap(([time, mode]) =>
@@ -197,6 +195,9 @@ export function readLayer(value: unknown): LayerItem | null {
   const videoOffset = videoRange && Number.isFinite(offset) && offset >= -videoRange[0] ? offset || undefined : undefined
   return {
     id, mediaId, canvasId, kind, vector, text, name, x, y, width, height, blendMode, hidden, videoRange, videoOffset,
+    projectFile: item.projectFile === true || undefined,
+    sourcePath: typeof item.sourcePath === 'string' && item.sourcePath.startsWith('/') ? item.sourcePath : undefined,
+    locked: item.locked === true || undefined,
     videoMuted: (kind === 'video' && item.videoMuted === true) || undefined, blur: readBlur(item.blur),
     radius: readRadius(item.radius),
     variantStates: canvasId === null ? undefined : readLayerVariants(item.variantStates),
@@ -206,7 +207,7 @@ export function readLayer(value: unknown): LayerItem | null {
       ? Math.min(1, Math.max(0, item.opacity)) : undefined,
     pixelMaskId: typeof item.pixelMaskId === 'string' && item.pixelMaskId ? item.pixelMaskId : undefined,
     maskDisabled: item.maskDisabled === true ? true : undefined,
-    tracking: readTracking(item.tracking),
+    tracking: readTracking(item.tracking, { x, y, width, height }),
     eraseStrokes: kind === 'image' ? readEraseStrokes(item.eraseStrokes) : undefined,
     liquifyMesh: kind === 'image' ? readLiquifyMesh(item.liquifyMesh) : undefined,
   }

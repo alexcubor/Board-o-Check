@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { strings } from '../i18n'
+import type { FontFaceInfo } from '../types'
 
 type DesktopWindow = {
+  onFontsChanged: (callback: () => void) => () => void
+  fonts: (language: 'ru' | 'en') => Promise<{ names: string[]; supported: string[]; faces: Record<string, FontFaceInfo[]> }>
   memory: () => Promise<{ available: number; total: number }>
   copySelector: (text: string) => Promise<void>
 }
@@ -39,7 +42,7 @@ function controlAt(x: number, y: number) {
   return element.closest('button, a, input, select, textarea, [role="button"], [role="link"]') ?? element
 }
 
-export function WindowBar({ desktop }: { desktop: DesktopWindow }) {
+export function WindowBar({ desktop, children }: { desktop: DesktopWindow; children: ReactNode }) {
   const [armed, setArmed] = useState(false)
   const [message, setMessage] = useState('')
   const frame = useRef<HTMLDivElement>(null)
@@ -113,7 +116,7 @@ export function WindowBar({ desktop }: { desktop: DesktopWindow }) {
 
   return (
     <header className="window-bar">
-      <span className="window-name">Board’o’Check</span>
+      {children}
       {message && <span className="window-notice" role="status">{message}</span>}
       <button type="button" className="window-pick" aria-label={pickTitle} title={pickTitle}
         aria-pressed={armed} onClick={() => { setMessage(''); setArmed((value) => !value) }}>
