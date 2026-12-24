@@ -15,7 +15,8 @@ type Props = {
   selectionCount: number
   selectedLayers: LayerItem[]
   canvasLayers: LayerItem[]
-  onSelectLayer: (id: string) => void
+  onHoverLayer: (id?: string) => void
+  onSelectLayers: (ids: string[]) => void
   item: CanvasItem | LayerItem | undefined
   colorPreview?: { id: string; color: string }
   onColorPreview: (preview?: { id: string; color: string }) => void
@@ -46,7 +47,7 @@ function savedWidth() {
 }
 
 export function PropertiesPanel({
-  item, selectionCount, selectedLayers, canvasLayers, onSelectLayer, colorPreview, onColorPreview, onText, onExport, timelineOpen, onTimeline, onAddVariant, onSelectVariant, onRenameVariant,
+  item, selectionCount, selectedLayers, canvasLayers, onHoverLayer, onSelectLayers, colorPreview, onColorPreview, onText, onExport, timelineOpen, onTimeline, onAddVariant, onSelectVariant, onRenameVariant,
   onBlurChange, onPreviewBlur, onTrack, onAnimation, onTracking, onTrackingSettings, trackingProgress, sourceFps,
 }: Props) {
   const trackingControls = { onTrack, onTracking, onTrackingSettings, trackingProgress, sourceFps }
@@ -166,28 +167,61 @@ export function PropertiesPanel({
           </>
         ) : null}
       </div>
-      {canvasLayers.length > 0 && <LayerList layers={canvasLayers} selected={layer?.id} onSelect={onSelectLayer} />}
+      {canvasLayers.length > 0 && <LayerList key={canvasLayers[0].canvasId} layers={canvasLayers}
+        selected={selectedLayers} primary={layer?.id} onSelect={onSelectLayers} onHover={onHoverLayer} />}
     </aside>
   )
 }
 
-function LayerList({ layers, selected, onSelect }: {
+function LayerList({ layers, selected, primary, onSelect, onHover }: {
+  onHover: Props['onHoverLayer']
   layers: LayerItem[]
-  selected?: string
-  onSelect: (id: string) => void
+  selected: LayerItem[]
+  primary?: string
+  onSelect: Props['onSelectLayers']
 }) {
   const active = useRef<HTMLButtonElement>(null)
+  const anchor = useRef<string | undefined>(undefined)
+  const rows = layers.slice().reverse()
+  const ids = new Set(selected.map(({ id }) => id))
+  useLayoutEffect(() => () => onHover(), [onHover])
   useLayoutEffect(() => {
     active.current?.scrollIntoView({ block: 'nearest' })
-  }, [selected])
+  }, [primary])
+
+  function select(id: string, range: boolean, toggle: boolean) {
+    const start = rows.findIndex((row) => row.id === (anchor.current && ids.has(anchor.current) ? anchor.current : primary))
+    if (range && start !== -1) {
+      const end = rows.findIndex((row) => row.id === id)
+      const block = rows.slice(Math.min(start, end), Math.max(start, end) + 1).map((row) => row.id)
+      if (end < start) block.reverse()
+      anchor.current = rows[start].id
+      if (toggle) {
+        ids.delete(id)
+        onSelect([...new Set([...ids, ...block])])
+      } else onSelect(block)
+      return
+    }
+    anchor.current = id
+    if (!toggle) {
+      onSelect([id])
+      return
+    }
+    if (primary && ids.delete(primary)) ids.add(primary)
+    if (!ids.delete(id)) ids.add(id)
+    const next = [...ids]
+    onSelect(next.length ? next : [layers[0].canvasId!])
+  }
 
   return <section className="properties-layers" aria-label={strings.layers}>
     <h3>{strings.layers}</h3>
     <div className="properties-list">
-      {layers.slice().reverse().map(({ id, name, hidden }) => (
-        <button type="button" key={id} ref={selected === id ? active : undefined}
-          aria-pressed={selected === id} data-hidden={hidden || undefined} title={name}
-          onClick={() => onSelect(id)}>{name}</button>
+      {rows.map(({ id, name, hidden }) => (
+        <button type="button" key={id} ref={primary === id ? active : undefined}
+          aria-pressed={ids.has(id)} data-hidden={hidden || undefined} title={name}
+          onPointerEnter={(event) => { if (event.pointerType !== 'touch') onHover(id) }}
+          onPointerLeave={() => onHover()}
+          onClick={(event) => select(id, event.shiftKey, event.ctrlKey || event.metaKey)}>{name}</button>
       ))}
     </div>
   </section>

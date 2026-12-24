@@ -9,6 +9,7 @@
   --accent-on: #5f6da3;
   --accent-on-hi: #6d7ab4;
   --accent-ring: #9aa5d4;
+  --selection-ring: #599fff;
   --text: #ebebeb;
   --dim: #b3b3b3;
   --grid-dot: #363636;
@@ -60,7 +61,7 @@ button {
 
 button:focus-visible,
 [role='button']:focus-visible,
-input:focus-visible {
+input:focus-visible:not(.name-input) {
   outline: 1px solid var(--accent-ring);
   outline-offset: 1px;
 }
@@ -162,7 +163,7 @@ input:focus-visible {
   min-width: 0;
   height: 17px;
   padding: 0 3px;
-  border: 1px solid var(--accent-ring);
+  border: 0;
   border-radius: 3px;
   background: var(--widget-down);
   color: var(--text);
@@ -251,7 +252,6 @@ input:focus-visible {
   top: 0;
   left: 0;
   transform-origin: 0 0;
-  background: #fff;
 }
 
 .frame-preview {
@@ -263,7 +263,17 @@ input:focus-visible {
 }
 
 .frame:has(> .frame-preview:not([hidden])) > .frame-content {
+  background: transparent;
+  z-index: 1;
+}
+
+.frame:has(> .frame-preview:not([hidden])) .layer-item:not(.is-selected) {
   opacity: 0;
+}
+
+.frame:has(> .frame-preview:not([hidden])) .layer-item.is-selected {
+  filter: url(#layer-outline-only) !important;
+  mix-blend-mode: normal !important;
 }
 
 .frame-anchor:hover .frame {
@@ -828,7 +838,7 @@ input:focus-visible {
 .layer-selection {
   position: absolute;
   z-index: 3;
-  box-shadow: 0 0 0 1px var(--accent-ring);
+  box-shadow: 0 0 0 1px var(--selection-ring);
   pointer-events: none;
 }
 

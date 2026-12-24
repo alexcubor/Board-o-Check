@@ -1,6 +1,8 @@
 import { resizeBounds, resizeDirections, scaleBounds, type Bounds } from './geometry'
 import type { Handle } from './types'
 
+export const SNAP_DISTANCE = 6
+
 type Axis = 'x' | 'y'
 
 export type SnapGuide = {

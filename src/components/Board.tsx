@@ -2,7 +2,7 @@ import { TextEditor } from './TextEditor'
 import { textStyle, type TextEdit } from '../text'
 import { desktopDrag, usePngDrag, type PngDrag } from '../usePngDrag'
 import { usePen, type PenPath } from '../usePen'
-import { pathBox } from '../vector'
+import { frameFill, pathBox, pathShape, rectBounds } from '../vector'
 import { PenOverlay } from './PenOverlay'
 import { corners, packRadius, radiusStyle } from '../corners'
 import { strings } from '../i18n'
@@ -19,7 +19,7 @@ import { loadLiquifyRaster, pushPixels, type LiquifyRaster } from '../liquify'
 import { ERASER_SOFT_EDGE, isMaskBrush, toolFromCode, type ErasePoint, type EraseStroke } from '../eraser'
 import { hasTransferFiles, isMediaFile, transferFiles } from '../media'
 import type { PixelSelection } from '../pixelSelection'
-import { snapMove, snapResize, type SnapGuide } from '../snapping'
+import { SNAP_DISTANCE, snapMove, snapResize, type SnapGuide } from '../snapping'
 import type { BlendMode, Camera, CanvasItem, Dimension, Editing, Handle, LayerItem, Point, Radius, TrackSelection, TrackingPivot, TrimRange } from '../types'
 import type { TimelineRow } from './CanvasTimeline'
 import { VideoTransport, type TransportArea } from './VideoTransport'
@@ -37,7 +37,6 @@ const CORNERS = ['nw', 'ne', 'se', 'sw'] as const
 const EDGES = ['n', 'e', 's', 'w'] as const
 const PINCH_ZOOM_SPEED = 0.01
 const WHEEL_ZOOM_SPEED = 0.0025
-const SNAP_DISTANCE = 6
 const DRAG_DISTANCE = 4
 
 function capturePointer(element: HTMLElement | null, pointerId: number) {
@@ -169,9 +168,9 @@ type Gesture =
   | { type: 'pivot'; pointerId: number; id: string; startX: number; startY: number;
       width: number; height: number; origin: TrackingPivot; point: TrackingPivot }
   | { type: 'pan'; pointerId: number; lastX: number; lastY: number }
-  | (Transform & { type: 'pending-move'; additiveSelection?: string[]; rename?: boolean })
-  | (Transform & { type: 'move'; keyTime?: number; rename?: boolean })
-  | (Transform & { type: 'resize'; handle: Handle; mediaBounds?: Bounds; frame?: SelectionGroup })
+  | (Transform & { type: 'pending-move'; additiveSelection?: string[]; heading?: 'select' | 'rename' })
+  | (Transform & { type: 'move'; keyTime?: number; heading?: 'select' | 'rename' })
+  | (Transform & { type: 'resize'; handle: Handle; mediaBounds?: Bounds; frame?: SelectionGroup; targets?: Bounds[] })
 
 function strokeReachesImage({ geometry, stroke }: Pick<EraseGesture, 'geometry' | 'stroke'>) {
   const radius = stroke.diameter / 2
@@ -250,6 +249,7 @@ type BoardProps = {
   onVideoTrim: (id: string, range: TrimRange | undefined, offset: number) => void
   selectedId: string | null
   selectedLayerId: string | null
+  hoveredLayer?: string
   colorPreview?: { id: string; color: string }
   blendPreview: { ids: string[]; blendMode: BlendMode } | null
   blurPreview: { id: string; value: number } | null
@@ -313,13 +313,14 @@ export function Board({
   onTimeline,
   selectedId,
   selectedLayerId,
+  hoveredLayer,
   colorPreview,
   blendPreview,
   blurPreview,
   opacityPreview,
   editing,
   spacePressed,
-  tools,
+  tools: baseTools,
   onEraseStroke,
   onLiquify,
   onSmartSelect,
@@ -352,6 +353,9 @@ export function Board({
 }: BoardProps) {
   const trackSelection = useMemo(() => new Map([...pointSelection].filter(([id]) => selection.includes(id))),
     [pointSelection, selection])
+  const [held, setHeld] = useState(false)
+  const temporary = held && baseTools.tool !== 'select'
+  const tools: ToolBarProps = temporary ? { ...baseTools, tool: 'select' } : baseTools
   const [typing, setTyping] = useState<TextEdit>()
   const headingGroups = useTransport(viewportRef)
   const gesture = useRef<Gesture | null>(null)
@@ -677,8 +681,9 @@ export function Board({
         callbacks.current.onSelectionChange(clickSelection(active.previous, active.canvasId, active.additive))
       } else if (active?.type === 'pending-group') {
         callbacks.current.onSelectionChange(clickSelection(active.previous, active.clickedId, active.additive))
-      } else if (active?.type === 'pending-move' && active.rename) {
-        callbacks.current.onRenameStart(active.origin.id)
+      } else if (active?.type === 'pending-move' && active.heading) {
+        if (active.heading === 'select') callbacks.current.onSelectionChange([active.origin.id])
+        else callbacks.current.onRenameStart(active.origin.id)
       } else if (active?.type === 'pending-move' && active.additiveSelection) {
         callbacks.current.onSelectionChange(clickSelection(active.additiveSelection, active.origin.id, true))
       }
@@ -699,6 +704,10 @@ export function Board({
       const shiftMove = event.key === 'Shift' && (current?.type === 'move' || current?.type === 'group-move' ||
         (current?.type === 'track-points' && current.moving))
       const modifierChanged = event.key === 'Meta' || event.key === 'Control'
+      if (modifierChanged && (event.type === 'keyup' || !current &&
+        !(event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable=true], .picker')))) {
+        setHeld(event.metaKey || event.ctrlKey)
+      }
       const resizeModifier = (modifierChanged || event.key === 'Shift' || event.key === 'Alt' || event.code.startsWith('Alt')) &&
         (current?.type === 'resize' || current?.type === 'group-resize' || current?.type === 'crop-layer')
       const parentModifier = modifierChanged &&
@@ -738,6 +747,7 @@ export function Board({
     }
 
     const onBlur = () => {
+      setHeld(false)
       setAltPressed(false)
       setBrushPosition(null)
       setEraseHover(null)
@@ -971,7 +981,7 @@ export function Board({
         capturePointer(viewportRef.current, current.pointerId)
         if (event.type === 'pointermove' && (event.buttons & 1)) outbound = beginExport.current([current.origin.id])
         callbacks.current.onGestureStart()
-        if (current.additiveSelection || current.rename) callbacks.current.onSelectionChange([current.origin.id])
+        if (current.additiveSelection || current.heading) callbacks.current.onSelectionChange([current.origin.id])
         const origin = event.altKey ? callbacks.current.onDuplicateElement(current.origin) : current.origin
         if (event.altKey) setCursorMode('duplicate')
         const keyTime = isLayer(origin) ? callbacks.current.onKeyTime(origin) : undefined
@@ -1036,7 +1046,7 @@ export function Board({
         if (!modified) {
           const viewport = viewportRef.current?.getBoundingClientRect()
           if (!viewport) return
-          const point = active.rename ? {
+          const point = active.heading ? {
             x: origin.x + (source?.x ?? 0) + origin.width / 2 + (axis === 'y' ? 0 : dx),
             y: origin.y + (source?.y ?? 0) + origin.height / 2 + (axis === 'x' ? 0 : dy),
           } : screenToWorld(cameraNow,
@@ -1054,6 +1064,7 @@ export function Board({
           ]
         : [
             ...canvasesNow.filter((item) => item.id !== origin.id),
+            ...(active.type === 'resize' && cropping ? active.targets ?? [] : []),
             ...layersNow.filter((layer) => !layer.hidden && layer.canvasId === null && layer.id !== origin.id),
           ]
       const distance = SNAP_DISTANCE / cameraNow.zoom
@@ -1139,7 +1150,7 @@ export function Board({
 
   function pointsFirst(event: { metaKey: boolean; ctrlKey: boolean }) {
     return !cropRef.current && tools.tool === 'select' && (trackSelection.size > 0 ||
-      ((event.metaKey || event.ctrlKey) && tracks.some(({ markers }) => markers.length > 0)))
+      (!temporary && (event.metaKey || event.ctrlKey) && tracks.some(({ markers }) => markers.length > 0)))
   }
 
   function startText(point: Point, layer?: LayerItem) {
@@ -1177,7 +1188,8 @@ export function Board({
       if (origin) {
         event.preventDefault()
         finishPropertyEdit()
-        startMove(event, origin, currentCamera.zoom, false, true)
+        const action = isLayer(origin) || selectedIds.has(origin.id) ? 'rename' : 'select'
+        startMove(event, origin, currentCamera.zoom, false, action)
         return
       }
     }
@@ -1220,7 +1232,7 @@ export function Board({
       return
     }
 
-    const additive = event.shiftKey || event.metaKey || event.ctrlKey
+    const additive = event.shiftKey || (!temporary && (event.metaKey || event.ctrlKey))
     if (tools.tool === 'smart-select' || tools.tool === 'canvas' || pointGesture) {
       const start = {
         pointerId: event.pointerId,
@@ -1418,6 +1430,43 @@ export function Board({
       Boolean(parent && layerUsesCoverFit(layer, parent)), layer.mediaCrop)
   }
 
+  function cropTargets(frame: SelectionGroup) {
+    const parent = frame.canvases[0]
+    return frame.layers.filter(({ layer }) => !layer.hidden).map(({ layer }) => {
+      const bounds = layerBounds(layer, parent)
+      const offset = trackOffset(layer)
+      const box = offset ? trackedBounds(bounds, offset) : bounds
+      let content = mediaBounds(layer)
+      if (layer.vector && content) {
+        const path = viewportRef.current?.querySelector<SVGPathElement>(
+          `[data-layer-id="${CSS.escape(layer.id)}"] .vector-stroke`,
+        )
+        if (!path) return box
+        const rect = path.getBBox()
+        const radius = layer.vector.weight / 2
+        const sx = content.width / layer.vector.width
+        const sy = content.height / layer.vector.height
+        content = {
+          x: content.x + (rect.x - radius) * sx,
+          y: content.y + (rect.y - radius) * sy,
+          width: (rect.width + 2 * radius) * sx,
+          height: (rect.height + 2 * radius) * sy,
+        }
+      }
+      if (!content) return box
+      const sx = box.width / layer.width
+      const sy = box.height / layer.height
+      const left = Math.max(0, content.x - layer.x)
+      const top = Math.max(0, content.y - layer.y)
+      const right = Math.min(layer.width, content.x + content.width - layer.x)
+      const bottom = Math.min(layer.height, content.y + content.height - layer.y)
+      return {
+        x: box.x + left * sx, y: box.y + top * sy,
+        width: (right - left) * sx, height: (bottom - top) * sy,
+      }
+    })
+  }
+
   function resizeDimension(item: CanvasItem | LayerItem, dimension: Dimension, value: number) {
     if (gesture.current || value <= 0 || value === item[dimension]) return
     const layer = isLayer(item)
@@ -1482,10 +1531,11 @@ export function Board({
       const elements = isLayer(item) ? layersRef.current : canvasesRef.current
       const origin = elements.find((element) => element.id === item.id)
       if (!origin) return
+      const frame = isLayer(origin) ? undefined : selectionGroup(new Set([origin.id]), canvasesRef.current, layersRef.current)
       gesture.current = {
         ...start, type: 'resize', origin,
         mediaBounds: isLayer(origin) ? mediaBounds(origin) : undefined,
-        frame: isLayer(origin) ? undefined : selectionGroup(new Set([origin.id]), canvasesRef.current, layersRef.current),
+        frame, targets: frame && cropTargets(frame),
       }
     }
 
@@ -1645,7 +1695,7 @@ export function Board({
   })
   const penLayer = singleSelection ? layers.find((layer) => layer.id === selectedLayerId && layer.vector && !layer.hidden) : undefined
   const pen = usePen({
-    tool: tools.tool, viewport: viewportRef, camera: cameraRef, layer: penLayer, canvases,
+    tool: baseTools.tool, suspended: temporary, viewport: viewportRef, camera: cameraRef, layer: penLayer, canvases, layers, onGuides: setSnapGuides,
     onSelect: onSelectionChange, onTool: tools.onTool, onPath, hit: itemAtPoint,
     parent: (point) => canvasAtPoint(canvasesRef.current, point.x, point.y, selectedId)?.id ?? null,
   })
@@ -1696,9 +1746,12 @@ export function Board({
 
   function renderLayer(layer: LayerItem, flush = false) {
     const editingCrop = crop?.layer.id === layer.id ? crop : undefined
-    const item = layer.text && colorPreview?.id === layer.id
-      ? { ...layer, text: { ...layer.text, color: colorPreview.color } }
-      : editingCrop?.layer ?? layer
+    const editingPath = pen.preview ?? pen.draft
+    const item = editingPath?.id === layer.id && editingPath.nodes.length >= 2
+      ? { ...layer, ...pathShape(editingPath, canvases.find(({ id }) => id === layer.canvasId), layer) }
+      : layer.text && colorPreview?.id === layer.id
+        ? { ...layer, text: { ...layer.text, color: colorPreview.color } }
+        : editingCrop?.layer ?? layer
     const box = trackedBox(item, layerScreenBox(item, 1), 1)
     const media = editingCrop?.media
     const scale = box.width / item.width
@@ -1718,12 +1771,12 @@ export function Board({
           width: media.width * scale, height: media.height * scale,
         }}
         trackingOffset={trackOffset(layer)}
-        selected={selectedIds.has(layer.id)}
+        selected={selectedIds.has(layer.id) && !typing && !pen.active && !brushTool && !editingCrop}
         flush={flush}
         blur={elementBlur(layer)}
         radius={elementRadius(layer)}
+        highlighted={layer.id === hoveredLayer}
         hideText={typing?.id === layer.id}
-        hideVector={pen.preview?.id === layer.id || pen.draft?.id === layer.id}
         eraseDraft={erasePreview?.id === layer.id ? erasePreview.stroke : undefined}
         liquifyPreview={liquifyPreview?.id === layer.id ? liquifyPreview.canvas : undefined}
       />
@@ -1790,7 +1843,12 @@ export function Board({
         </div>
       )
     }
-    const tracked = trackedBox(layer, box)
+    const rect = rectBounds(layer)
+    const tracked = trackedBox(layer, rect ? {
+      left: box.left + (rect.x - layer.x) * camera.zoom,
+      top: box.top + (rect.y - layer.y) * camera.zoom,
+      width: rect.width * camera.zoom, height: rect.height * camera.zoom,
+    } : box)
     return (
       <div key={layer.id} className="layer-selection" style={tracked}>
         {singleSelection && tools.tool === 'select' && !trackSelection.size && (
@@ -1808,7 +1866,7 @@ export function Board({
     )
   }
 
-  function startMove(event: ReactPointerEvent<HTMLDivElement>, origin: CanvasItem | LayerItem, zoom: number, additive: boolean, rename = false) {
+  function startMove(event: ReactPointerEvent<HTMLDivElement>, origin: CanvasItem | LayerItem, zoom: number, additive: boolean, heading?: 'select' | 'rename') {
     gesture.current = {
       type: 'pending-move',
       pointerId: event.pointerId,
@@ -1817,7 +1875,7 @@ export function Board({
       origin,
       zoom,
       additiveSelection: additive ? selection : undefined,
-      rename,
+      heading,
     }
     if (isLayer(origin) && origin.canvasId !== null) capture(event)
   }
@@ -1979,6 +2037,7 @@ export function Board({
   const timelineCanvas = canvases.find(({ id }) => id === timelineId)
   const cacheCanvas = keyLayer?.id === cacheFocus && keyTransport ? keyTransport.ownerId
     : layers.find(({ id }) => id === cacheFocus)?.canvasId ?? cacheFocus
+  const hoverCanvas = layers.find(({ id }) => id === hoveredLayer)?.canvasId
 
   const viewportClass = [
     'viewport',
@@ -1986,7 +2045,7 @@ export function Board({
     altPressed && tools.tool === 'select' && !crop ? 'is-alt' : '',
     tools.tool === 'smart-select' ? 'is-smart-select' : '',
     tools.tool === 'canvas' ? 'is-draw-canvas' : '',
-    tools.tool === 'pen' ? 'is-pen' : '',
+    pen.active ? 'is-pen' : '',
     tools.tool === 'text' ? 'is-text' : '',
     crop ? 'is-cropping' : '',
     maskBrush && brushPosition ? 'is-eraser' : '',
@@ -2103,6 +2162,22 @@ export function Board({
         }}
       />
 
+      {(hoveredLayer || selection.length > 0) && <svg width="0" height="0" aria-hidden="true" style={{ position: 'absolute' }}>
+        {['layer-highlight', 'layer-outline', 'layer-outline-only'].map((id) => (
+          <filter key={id} id={id} colorInterpolationFilters="sRGB">
+            {id === 'layer-highlight' && <>
+              <feFlood floodColor="var(--accent-ring)" floodOpacity=".4" />
+              <feComposite in2="SourceGraphic" operator="atop" result="tint" />
+            </>}
+            <feMorphology in="SourceAlpha" operator="erode" radius={Math.max(1, 1 / camera.zoom)} result="inside" />
+            <feFlood floodColor={id === 'layer-highlight' ? 'var(--accent-ring)' : 'var(--selection-ring)'} />
+            <feComposite in2="inside" operator="out" />
+            <feComposite in2={id === 'layer-highlight' ? 'tint' : 'SourceGraphic'}
+              operator={id === 'layer-outline-only' ? 'in' : 'atop'} />
+          </filter>
+        ))}
+      </svg>}
+
       {canvases.map((canvas) => {
         const { left, top, width, height } = screenBox(canvas)
         const selected = selectedIds.has(canvas.id)
@@ -2112,6 +2187,9 @@ export function Board({
         const visibility = canvas.hidden ? strings.showCanvas(canvas.name) : strings.hideCanvas(canvas.name)
         const showHandles = !typing && tools.tool === 'select' && selected && singleSelection && !editingHere
         const canvasLayers = renderedLayers.filter((layer) => layer.canvasId === canvas.id)
+        const base = canvasLayers.find((layer) => !layer.hidden)
+        const fill = base && !pen.active && !editingHere && !opacityPreview?.ids.includes(base.id) &&
+          !blendPreview?.ids.includes(base.id) && !crop && frameFill(base, canvas)
         const blur = elementBlur(canvas)
         const selectedLayers = canvasLayers.filter((layer) => !layer.hidden && selectedIds.has(layer.id))
 
@@ -2151,6 +2229,7 @@ export function Board({
                 </button>}
             </div>
             <div className="frame" style={{
+              backgroundColor: fill || undefined,
               borderRadius: radiusStyle(elementRadius(canvas), camera.zoom),
               opacity: canvas.hidden && revealHidden ? (opacity ?? 1) * .38 : opacity,
             }}>
@@ -2196,10 +2275,7 @@ export function Board({
 
       {pen.path && !spacePressed && (
         <PenOverlay path={pen.path} camera={camera} cursor={pen.cursor} selected={pen.selected}
-          draft={Boolean(pen.draft)} paint={Boolean(pen.draft || pen.preview)}
-          stroke={pen.path.id ? penLayer?.vector?.stroke : undefined}
-          weight={pen.path.id ? penLayer?.vector?.weight : undefined}
-          fill={pen.path.id ? penLayer?.vector?.fill : undefined} />
+          draft={Boolean(pen.draft)} paint={Boolean(pen.draft && !pen.path.id)} />
       )}
 
       {tracks.length > 0 && (
@@ -2261,6 +2337,7 @@ export function Board({
         </svg>
       )}
 
+      {pen.marquee && <div className="marquee-selection" style={screenBox(pen.marquee)} aria-hidden="true" />}
       {marquee && <div className="marquee-selection" style={marquee.box} aria-hidden="true" />}
 
       {snapGuides.map(({ axis, position, start, end }) => {
@@ -2299,7 +2376,7 @@ export function Board({
           const selected = selectedTransports.has(transport.ownerId)
           return <VideoTransport key={transport.ownerId} {...transport} area={transportArea}
             mediaUrls={entry?.assets} scene={entry?.scene} onTrim={onVideoTrim} onActivate={onTimeline}
-            previewEnabled={!typing && !colorPreview && !(revealHidden && entry?.scene.layers.some(({ hidden }) => hidden)) && !brushTool && !blurPreview && !blendPreview && !opacityPreview && !radiusDraft && !pen.preview && !pen.draft?.id && crop?.layer.canvasId !== transport.ownerId}
+            previewEnabled={transport.ownerId !== hoverCanvas && !typing && !colorPreview && !(revealHidden && entry?.scene.layers.some(({ hidden }) => hidden)) && !brushTool && !blurPreview && !blendPreview && !opacityPreview && !radiusDraft && !pen.preview && !pen.draft?.id && crop?.layer.canvasId !== transport.ownerId}
             selected={selected} editor={timelineCanvas?.id === transport.ownerId && timelineHost
               ? { host: timelineHost, name: timelineCanvas.name, rows: timelineRows, onSelect: onSelectPoints, onRename,
                 onVisibility: (id, visible) => onLayerVisibility([id], visible), onMute } : undefined}

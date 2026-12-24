@@ -1,5 +1,5 @@
 import { textBox, type TextEdit } from './text'
-import { mapNodes, pathBox, placePath } from './vector'
+import { pathShape } from './vector'
 import type { PenPath } from './usePen'
 import { corners, scaleRadius } from './corners'
 import { strings } from './i18n'
@@ -142,6 +142,7 @@ export function App() {
   const selectedLayerId = selectedLayer?.id ?? null
   const timelineId = selection.reduce<string | null>((canvasId, id) =>
     timelines.includes(id) ? layers.find((layer) => layer.id === id)?.canvasId ?? canvasId : canvasId, null)
+  const [hoveredLayer, setHoveredLayer] = useState<string>()
   const [colorPreview, setColorPreview] = useState<{ id: string; color: string }>()
   const [blendPreview, setBlendPreview] = useState<{ ids: string[]; blendMode: BlendMode } | null>(null)
   const [blurPreview, setBlurPreview] = useState<{ id: string; value: number } | null>(null)
@@ -959,18 +960,7 @@ export function App() {
     }
 
     const canvas = canvasesRef.current.find(({ id }) => id === path.canvasId)
-    const nodes = mapNodes(path.nodes, ({ x, y }) => ({ x: x - (canvas?.x ?? 0), y: y - (canvas?.y ?? 0) }))
-    const before = layer?.vector
-    let shape: Partial<LayerItem>
-    if (before && layer?.mediaCrop) {
-      const box = pathBox(layer, layer)
-      shape = { vector: { ...before, closed: path.closed, nodes: mapNodes(nodes, ({ x, y }) => ({
-        x: (x - box.x) * before.width / box.width, y: (y - box.y) * before.height / box.height,
-      })) } }
-    } else {
-      const style = layer && before ? { ...before, weight: before.weight * layer.width / before.width } : undefined
-      shape = placePath(nodes, path.closed, style)
-    }
+    const shape = pathShape(path, canvas, layer)
     if (layer) {
       commitDoc((doc) => ({ ...doc, layers: doc.layers.map((item) => item.id === layer.id ? { ...item, ...shape } : item) }))
     } else {
@@ -1907,6 +1897,7 @@ export function App() {
           onKeyTime={keyTime}
           onTimeline={(id) => { activeTimeline.current = id }}
           selectedLayerId={selectedLayerId}
+          hoveredLayer={hoveredLayer}
           colorPreview={colorPreview}
           blendPreview={blendPreview}
           blurPreview={blurPreview}
@@ -1969,7 +1960,8 @@ export function App() {
           ? current.filter((layer) => layer !== id) : [...current, id])}
         selectedLayers={selectedLayers}
         canvasLayers={activeViewCanvasId ? layers.filter(({ canvasId }) => canvasId === activeViewCanvasId) : []}
-        onSelectLayer={(id) => selectItems([id])}
+        onHoverLayer={setHoveredLayer}
+        onSelectLayers={selectItems}
         sourceFps={sourceFps}
         selectionCount={selection.length}
         onExport={(item) => exportPng(item, { canvases, layers }, { mediaUrls, viewport: viewportRef.current })}

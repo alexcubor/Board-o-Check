@@ -1,5 +1,5 @@
 import { uncroppedMediaBox, type Bounds } from './geometry'
-import type { LayerItem, PathNode, Point, VectorPath } from './types'
+import type { CanvasItem, LayerItem, PathNode, Point, VectorPath } from './types'
 
 export const STROKE = '#5079d8'
 export const WEIGHT = 2
@@ -26,6 +26,48 @@ export function pathData(nodes: PathNode[], closed: boolean) {
   return parts.join(' ')
 }
 
+function rectangle(points: PathNode[], closed: boolean, weight: number) {
+  if (!closed || points.length !== 4) return
+  const xs = points.map(({ at }) => at.x)
+  const ys = points.map(({ at }) => at.y)
+  const left = Math.min(...xs)
+  const top = Math.min(...ys)
+  const right = Math.max(...xs)
+  const bottom = Math.max(...ys)
+  if (!points.every(({ at, incoming, outgoing }, index) => {
+    const next = points[(index + 1) % 4].at
+    return !incoming && !outgoing && (at.x === left || at.x === right) && (at.y === top || at.y === bottom) &&
+      (at.x === next.x) !== (at.y === next.y)
+  })) return
+  const radius = weight / 2
+  return { x: left - radius, y: top - radius, width: right - left + weight, height: bottom - top + weight }
+}
+
+export function rectBounds(layer: LayerItem) {
+  const path = layer.vector
+  if (!path || layer.mediaCrop) return
+  const rect = rectangle(path.nodes, path.closed, path.weight)
+  if (!rect) return
+  const sx = layer.width / path.width
+  const sy = layer.height / path.height
+  return {
+    x: layer.x + rect.x * sx, y: layer.y + rect.y * sy,
+    width: rect.width * sx, height: rect.height * sy,
+  }
+}
+
+export function frameFill(layer: LayerItem | undefined, canvas: CanvasItem) {
+  const path = layer?.vector
+  if (!layer || !path?.fill || path.fill !== path.stroke ||
+    layer.radius || layer.blur || layer.tracking || (layer.opacity ?? 1) !== 1 ||
+    layer.blendMode !== 'normal') return
+  const rect = rectBounds(layer)
+  const tolerance = 0.000001
+  if (rect && rect.x <= tolerance && rect.y <= tolerance &&
+    rect.x + rect.width >= canvas.width - tolerance &&
+    rect.y + rect.height >= canvas.height - tolerance) return path.fill
+}
+
 export function pathBox(layer: LayerItem, box: Bounds): Bounds {
   return layer.mediaCrop ? uncroppedMediaBox(box, layer.mediaCrop) : box
 }
@@ -38,6 +80,7 @@ export function worldNodes(path: VectorPath, box: Bounds) {
 
 export function placePath(nodes: PathNode[], closed: boolean, style?: VectorPath) {
   const scale = style?.weight ?? WEIGHT
+  const rect = rectangle(nodes, closed, scale)
   const padding = Math.ceil(scale / 2) + 1
   let left = Infinity
   let top = Infinity
@@ -52,15 +95,28 @@ export function placePath(nodes: PathNode[], closed: boolean, style?: VectorPath
       bottom = Math.max(bottom, point.y)
     }
   }
-  const x = Math.floor(left - padding)
-  const y = Math.floor(top - padding)
-  const width = Math.ceil(right + padding) - x
-  const height = Math.ceil(bottom + padding) - y
+  const x = rect?.x ?? Math.floor(left - padding)
+  const y = rect?.y ?? Math.floor(top - padding)
+  const width = rect?.width ?? Math.ceil(right + padding) - x
+  const height = rect?.height ?? Math.ceil(bottom + padding) - y
   const vector: VectorPath = {
     nodes: mapNodes(nodes, (point) => ({ x: point.x - x, y: point.y - y })),
     closed, width, height, stroke: style?.stroke ?? STROKE, weight: scale, fill: style?.fill,
   }
   return { x, y, width, height, vector }
+}
+
+export function pathShape(path: Pick<VectorPath, 'nodes' | 'closed'>, canvas?: CanvasItem, layer?: LayerItem) {
+  const nodes = mapNodes(path.nodes, ({ x, y }) => ({ x: x - (canvas?.x ?? 0), y: y - (canvas?.y ?? 0) }))
+  const before = layer?.vector
+  if (before && layer.mediaCrop) {
+    const box = pathBox(layer, layer)
+    return { vector: { ...before, closed: path.closed, nodes: mapNodes(nodes, ({ x, y }) => ({
+      x: (x - box.x) * before.width / box.width, y: (y - box.y) * before.height / box.height,
+    })) } }
+  }
+  const style = layer && before ? { ...before, weight: before.weight * layer.width / before.width } : undefined
+  return placePath(nodes, path.closed, style)
 }
 
 export function readVector(value: unknown): VectorPath | undefined {

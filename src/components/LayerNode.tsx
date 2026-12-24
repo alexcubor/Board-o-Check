@@ -19,10 +19,10 @@ type LayerNodeProps = {
   box: ReturnType<typeof layerScreenBox>
   revealed: boolean
   selected: boolean
+  highlighted: boolean
   flush: boolean
   blur: number
   radius?: Radius
-  hideVector?: boolean
   hideText?: boolean
   cropPreview?: Bounds
   trackingOffset?: TrackingOffset
@@ -31,7 +31,7 @@ type LayerNodeProps = {
   liquifyPreview?: HTMLCanvasElement
 }
 
-export function LayerNode({ layer, blendMode, opacity, src, ready, box, revealed, selected, flush, blur, radius, hideVector, hideText, cropPreview, trackingOffset, eraseDraft, pixelMaskSrc, liquifyPreview }: LayerNodeProps) {
+export function LayerNode({ layer, blendMode, opacity, src, ready, box, revealed, selected, highlighted, flush, blur, radius, hideText, cropPreview, trackingOffset, eraseDraft, pixelMaskSrc, liquifyPreview }: LayerNodeProps) {
   const maskId = useId()
   const text = useRef<HTMLCanvasElement>(null)
   useLayoutEffect(() => {
@@ -51,10 +51,11 @@ export function LayerNode({ layer, blendMode, opacity, src, ready, box, revealed
     position: 'absolute' as const, left: content.x, top: content.y, width: content.width, height: content.height,
   } : undefined
   const cover = flush && !content
+  const outline = selected && !revealed
   const mediaStyle = {
     ...placement,
     objectFit: cover ? 'cover' as const : 'contain' as const,
-    mixBlendMode: revealed ? 'normal' as const : blendMode,
+    mixBlendMode: revealed || highlighted || outline ? 'normal' as const : blendMode,
     opacity: revealed ? 1 : opacity,
     filter: blur ? `blur(${blur}px)` : undefined,
     maskImage: hasMask ? `url("#${maskId}")` : maskEnabled && pixelMaskSrc ? `url("${pixelMaskSrc}")` : undefined,
@@ -76,6 +77,8 @@ export function LayerNode({ layer, blendMode, opacity, src, ready, box, revealed
       hidden={layer.hidden && !revealed}
       style={{
         ...box,
+        filter: outline ? 'url(#layer-outline)' : highlighted ? 'url(#layer-highlight)' : undefined,
+        mixBlendMode: outline ? blendMode : undefined,
         borderRadius: radiusStyle(radius, box.width / layer.width),
         overflow: cropPreview ? 'visible' : radius ? 'hidden' : undefined,
       }}
@@ -86,7 +89,7 @@ export function LayerNode({ layer, blendMode, opacity, src, ready, box, revealed
           aria-label={layer.text.value} />
       ) : layer.vector ? (
         <svg className="vector-media" viewBox={`0 0 ${layer.vector.width} ${layer.vector.height}`} preserveAspectRatio="none"
-          style={{ ...mediaStyle, visibility: hideVector ? 'hidden' : undefined }}>
+          style={mediaStyle}>
           <path className="vector-stroke" d={pathData(layer.vector.nodes, layer.vector.closed)}
             fill={layer.vector.closed ? layer.vector.fill ?? 'none' : 'none'} stroke={layer.vector.stroke}
             strokeWidth={layer.vector.weight} strokeLinecap="round" strokeLinejoin="round" />
@@ -125,7 +128,7 @@ export function LayerNode({ layer, blendMode, opacity, src, ready, box, revealed
         <div className="layer-fallback">{ready ? strings.missingFile : strings.loading}</div>
       )}
       {liquifyPreview && (
-        <div className="liquify-preview" style={{ ...placement, mixBlendMode: blendMode, filter: mediaStyle.filter, opacity }}
+        <div className="liquify-preview" style={{ ...placement, mixBlendMode: mediaStyle.mixBlendMode, filter: mediaStyle.filter, opacity }}
           ref={(host) => { if (host && liquifyPreview.parentElement !== host) host.append(liquifyPreview) }} />
       )}
       {hasMask && (

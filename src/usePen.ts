@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
-import { screenToWorld } from './geometry'
+import { screenToWorld, type Bounds } from './geometry'
+import { layerBounds } from './layerTracking'
+import { SNAP_DISTANCE, snapMove, type SnapGuide } from './snapping'
 import type { BoardTool } from './eraser'
 import type { Camera, CanvasItem, LayerItem, PathNode, Point } from './types'
 import { mapNodes, nearestCurve, pathBox, splitPath, worldNodes } from './vector'
@@ -11,18 +13,23 @@ type Drag = {
   base: PenPath
   start: Point
   index: number
-  mode: 'add' | 'anchor' | 'incoming' | 'outgoing'
+  mode: 'add' | 'anchor' | 'incoming' | 'outgoing' | 'marquee'
   indices: Set<number>
-  click?: 'close' | 'continue'
+  click?: 'close' | 'toggle'
+  axis?: 'x' | 'y'
+  lastMove?: PointerEvent
   changed: boolean
 }
 
 type Options = {
   tool: BoardTool
+  suspended: boolean
   viewport: RefObject<HTMLDivElement | null>
   camera: RefObject<Camera>
   layer?: LayerItem
   canvases: CanvasItem[]
+  layers: LayerItem[]
+  onGuides: (guides: SnapGuide[]) => void
   onPath: (path: PenPath) => void
   onSelect: (ids: string[]) => void
   onTool: (tool: BoardTool) => void
@@ -37,6 +44,32 @@ const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y)
 function moveNodes(path: PenPath, indices: Set<number>, dx: number, dy: number): PenPath {
   return { ...path, nodes: path.nodes.map((node, index) =>
     indices.has(index) ? mapNodes([node], (point) => translate(point, dx, dy))[0] : node) }
+}
+
+function weld(path: PenPath, moving: Set<number>) {
+  const entries = path.nodes.map((node, index) => ({ node, moving: moving.has(index), selected: moving.has(index) }))
+  let closed = path.closed
+  for (const entry of [...entries]) {
+    if (!entry.moving || entries.length <= 2) continue
+    const target = entries.find((other) => !other.moving && distance(entry.node.at, other.node.at) < 0.00001)
+    if (!target) continue
+    const from = entries.indexOf(entry)
+    const to = entries.indexOf(target)
+    const endpoints = Math.abs(from - to) === entries.length - 1
+    const adjacent = Math.abs(from - to) === 1 || endpoints
+    if (endpoints && entries.length > 3) closed = true
+    const first = (from < to) !== endpoints ? entry.node : target.node
+    const last = first === entry.node ? target.node : entry.node
+    const incoming = adjacent ? first.incoming : target.node.incoming ?? entry.node.incoming
+    const outgoing = adjacent ? last.outgoing : target.node.outgoing ?? entry.node.outgoing
+    target.node = { at: target.node.at, incoming, outgoing, split: Boolean(incoming && outgoing) || undefined }
+    target.selected = true
+    entries.splice(from, 1)
+  }
+  if (entries.length === path.nodes.length) return
+  const indices = new Set<number>()
+  entries.forEach((entry, index) => { if (entry.selected) indices.add(index) })
+  return { path: { ...path, nodes: entries.map(({ node }) => node), closed: closed && entries.length >= 3 }, indices }
 }
 
 function toggleNodes(path: PenPath, indices: Set<number>): PenPath {
@@ -81,10 +114,12 @@ export function usePen(options: Options) {
   const chosen = useRef(new Set<number>())
   const [path, setPath] = useState<PenPath | null>(null)
   const [preview, setPreview] = useState<PenPath | null>(null)
+  const [marquee, setMarquee] = useState<Bounds>()
   const [cursor, setCursor] = useState<Point | null>(null)
   const [selected, setSelected] = useState(chosen.current)
 
   function setDraft(next: PenPath | null) {
+    if (!next) state.current.onGuides([])
     draft.current = next
     setPath(next)
     if (!next) setCursor(null)
@@ -107,6 +142,27 @@ export function usePen(options: Options) {
     const { viewport, camera } = state.current
     const rect = viewport.current!.getBoundingClientRect()
     return screenToWorld(camera.current, event.clientX - rect.left, event.clientY - rect.top)
+  }
+
+  function snap(point: Point, path: PenPath, moving?: Set<number>, axis?: Drag['axis']) {
+    const { canvases, layers, camera, onGuides } = state.current
+    const parent = canvases.find(({ id }) => id === path.canvasId)
+    const targets: Bounds[] = parent ? [parent] : canvases.filter(({ hidden }) => !hidden)
+    const add = (at: Point) => targets.push({ ...at, width: 0, height: 0 })
+    path.nodes.forEach(({ at }, index) => {
+      if (!moving?.has(index)) add(at)
+    })
+    for (const layer of layers) {
+      if (layer.hidden || layer.id === path.id || layer.canvasId !== path.canvasId) continue
+      const box = layerBounds(layer, parent)
+      targets.push(box)
+      if (layer.vector) {
+        for (const { at } of worldNodes(layer.vector, pathBox(layer, box))) add(at)
+      }
+    }
+    const { box, guides } = snapMove({ ...point, width: 0, height: 0 }, targets, SNAP_DISTANCE / camera.current.zoom, axis)
+    onGuides(guides)
+    return { x: box.x, y: box.y }
   }
 
   function finish(close = false) {
@@ -175,14 +231,20 @@ export function usePen(options: Options) {
         }
         const command = event.metaKey || event.ctrlKey
         const close = drawing && index === 0 && current.nodes.length >= 3 && !event.shiftKey && !command
-        const extend = !drawing && !current.closed && (index === 0 || index === current.nodes.length - 1) && command
         const indices = event.shiftKey || chosen.current.has(index) ? new Set(chosen.current) : new Set([index])
-        if (event.shiftKey && !indices.delete(index)) indices.add(index)
+        const toggle = event.shiftKey && indices.has(index)
+        indices.add(index)
         select(indices)
-        if (indices.has(index)) begin(event, current, point, index, 'anchor', indices, close ? 'close' : extend ? 'continue' : undefined)
+        begin(event, current, point, index, 'anchor', indices, toggle ? 'toggle' : close ? 'close' : undefined)
         return
       }
 
+      if (event.altKey) {
+        setCursor(null)
+        state.current.onGuides([])
+        begin(event, current, point, -1, 'marquee', chosen.current)
+        return
+      }
       if (!drawing) {
         const edge = nearestCurve(current.nodes, current.closed, point, tolerance)
         if (edge) {
@@ -193,6 +255,7 @@ export function usePen(options: Options) {
       }
     }
 
+    if (event.altKey) return
     if (!drawing) {
       const item = hit(event.clientX, event.clientY)
       if (item && 'canvasId' in item && item.kind === 'vector' && item.id !== current?.id) {
@@ -202,8 +265,8 @@ export function usePen(options: Options) {
       }
     }
     const index = drawing?.nodes.length ?? 0
-    const next = { ...drawing, canvasId: drawing ? drawing.canvasId : parent(point), closed: false,
-      nodes: [...(drawing?.nodes ?? []), { at: point }] }
+    const base = drawing ?? { canvasId: parent(point), closed: false, nodes: [] }
+    const next = { ...base, nodes: [...base.nodes, { at: snap(point, base) }] }
     setDraft(next)
     const indices = new Set([index])
     select(indices)
@@ -211,16 +274,21 @@ export function usePen(options: Options) {
   }
 
   function hover(event: ReactPointerEvent) {
-    if (draft.current && !drag.current) setCursor(position(event))
+    if (!draft.current || drag.current) return
+    if (event.altKey) {
+      setCursor(null)
+      state.current.onGuides([])
+    } else setCursor(snap(position(event), draft.current))
   }
 
   useEffect(() => {
+    if (state.current.suspended && draft.current) return
     setDraft(null)
     select(new Set())
   }, [options.tool, options.layer?.id])
 
   useEffect(() => {
-    function move(event: PointerEvent) {
+    function move(event: PointerEvent, shift = event.shiftKey) {
       const current = drag.current
       if (!current || current.pointer !== event.pointerId) return
       const at = position(event)
@@ -228,12 +296,33 @@ export function usePen(options: Options) {
       current.changed = true
       const { base, mode, index, indices, start } = current
       let next: PenPath
+      if (mode === 'marquee') {
+        const x = Math.min(start.x, at.x), y = Math.min(start.y, at.y)
+        const box = { x, y, width: Math.abs(at.x - start.x), height: Math.abs(at.y - start.y) }
+        const hits = new Set(shift ? indices : undefined)
+        base.nodes.forEach(({ at }, i) => {
+          if (at.x >= x && at.x <= x + box.width && at.y >= y && at.y <= y + box.height) hits.add(i)
+        })
+        setMarquee(box)
+        select(hits)
+        return
+      }
       if (mode === 'anchor') {
-        next = moveNodes(base, indices, at.x - start.x, at.y - start.y)
+        current.lastMove = event
+        const dx = at.x - start.x
+        const dy = at.y - start.y
+        if (!shift) current.axis = undefined
+        else current.axis ??= Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y'
+        const origin = base.nodes[index].at
+        const point = translate(origin, current.axis === 'y' ? 0 : dx, current.axis === 'x' ? 0 : dy)
+        const snapped = snap(point, base, indices, current.axis)
+        next = moveNodes(base, indices, snapped.x - origin.x, snapped.y - origin.y)
       } else {
         const nodes = [...base.nodes]
         const node = nodes[index]
         let end = at
+        if (event.shiftKey || mode === 'add') state.current.onGuides([])
+        else end = snap(at, base)
         if (event.shiftKey) {
           const angle = Math.round(Math.atan2(at.y - node.at.y, at.x - node.at.x) / (Math.PI / 4)) * Math.PI / 4
           const length = distance(at, node.at)
@@ -253,15 +342,32 @@ export function usePen(options: Options) {
       const current = drag.current
       if (!current || (event && current.pointer !== event.pointerId)) return
       drag.current = null
-      if (cancel && draft.current) {
+      state.current.onGuides([])
+      if (current.mode === 'marquee') {
+        setMarquee(undefined)
+        if (cancel) select(current.indices)
+        else if (!current.changed && !event?.shiftKey) select(new Set())
+      } else if (cancel && draft.current) {
         const base = current.mode === 'add' ? { ...current.base, nodes: current.base.nodes.slice(0, -1) } : current.base
         setDraft(base.nodes.length ? base : null)
         select(new Set())
       }
+      if (!cancel && current.changed && current.mode === 'anchor') {
+        const merged = weld(draft.current ?? pending.current!, current.indices)
+        if (merged) {
+          select(merged.indices)
+          if (draft.current) setDraft(merged.path)
+          else pending.current = merged.path
+        }
+      }
       if (!cancel && pending.current) state.current.onPath(pending.current)
       if (!cancel && !current.changed) {
+        if (current.click === 'toggle') {
+          const indices = new Set(current.indices)
+          indices.delete(current.index)
+          select(indices)
+        }
         if (current.click === 'close') finish(true)
-        if (current.click === 'continue') extendPath(current.base, current.index)
       }
       pending.current = null
       setPreview(null)
@@ -328,6 +434,12 @@ export function usePen(options: Options) {
       }
     }
 
+    function shiftKey(event: KeyboardEvent) {
+      if (event.key === 'Shift' && drag.current?.lastMove) move(drag.current.lastMove, event.shiftKey)
+    }
+
+    window.addEventListener('keydown', shiftKey)
+    window.addEventListener('keyup', shiftKey)
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
     window.addEventListener('pointercancel', cancel)
@@ -335,6 +447,8 @@ export function usePen(options: Options) {
     window.addEventListener('blur', blur)
     window.addEventListener('keydown', key, true)
     return () => {
+      window.removeEventListener('keydown', shiftKey)
+      window.removeEventListener('keyup', shiftKey)
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
       window.removeEventListener('pointercancel', cancel)
@@ -344,7 +458,10 @@ export function usePen(options: Options) {
     }
   }, [])
 
-  const active = options.tool === 'pen'
+  const active = options.tool === 'pen' && (!options.suspended || Boolean(drag.current))
   return { active, down, doubleClick, hover, path: active ? preview ?? path ?? fromLayer() : undefined,
-    draft: path, preview, cursor, selected, clearHover: () => setCursor(null) }
+    draft: active ? path : null, preview, cursor, selected, marquee, clearHover: () => {
+      setCursor(null)
+      if (!drag.current) state.current.onGuides([])
+    } }
 }
