@@ -4,6 +4,7 @@ export type ShortcutGesture = { canvasId: string | null }
 type Hint = { key: string; label: string; gesture?: boolean; active?: boolean; context?: 'radius' }
 
 type ShortcutHintsProps = {
+  retouch?: string
   gesture: ShortcutGesture | null
   parentLocked: boolean
   erasing: boolean
@@ -13,12 +14,14 @@ type ShortcutHintsProps = {
   cropping: boolean
 }
 
-export function ShortcutHints({ gesture, parentLocked, erasing, maskBrush, radius, pen, cropping }: ShortcutHintsProps) {
+export function ShortcutHints({ retouch, gesture, parentLocked, erasing, maskBrush, radius, pen, cropping }: ShortcutHintsProps) {
   const mac = /Mac|iPhone|iPad/.test(navigator.platform)
   const command = mac ? '⌘' : 'Ctrl'
   let hints: Hint[]
 
-  if (erasing) {
+  if (retouch) {
+    hints = [{ key: strings.penGesture, gesture: true, label: retouch }, { key: 'Esc', label: strings.cancel }]
+  } else if (erasing) {
     hints = [
       { key: 'Shift + [ / ]', label: strings.eraserSoftnessShortcut },
     ]

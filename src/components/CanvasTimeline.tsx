@@ -6,7 +6,7 @@ import type { Point, TrackSelection, TrimRange } from '../types'
 import { Filmstrip } from './Filmstrip'
 import { useOrder } from './useOrder'
 import { NameField } from './NameField'
-import { keyGroup, MotionTimeline, type KeyPreview, type MotionLane } from './MotionTimeline'
+import { keyGroup, keyMoves, MotionTimeline, type KeyMove, type KeyPreview, type MotionLane } from './MotionTimeline'
 import { formatTime, PlaybackReadout, PlaybackTimeline } from './PlaybackTimeline'
 import { TrimTrack } from './TrimTimeline'
 import { VisibilityIcon } from './VisibilityIcon'
@@ -21,7 +21,7 @@ type Props = {
   controls?: ReactNode
   ranges?: Record<string, TrimRange>
   offsets?: Record<string, number>
-  onShift?: (id: string, delta: number) => void
+  onShift?: (id: string, delta: number, changes: KeyMove[]) => void
   onSlip?: (id: string, offset: number) => void
   frameTimes?: Record<string, number[]>
   onTrimStart?: (id: string) => void
@@ -36,7 +36,7 @@ type Props = {
 }
 
 type Bounds = { left: number; top: number; right: number; bottom: number }
-type Marquee = { clip?: { id: string; min: number; width: number; delta: number }; pointer: number; start: Point; row?: string; rows: Set<string>; keys: TrackSelection; moved: boolean }
+type Marquee = { clip?: { id: string; group: KeyPreview['group']; width: number; delta: number }; pointer: number; start: Point; row?: string; rows: Set<string>; keys: TrackSelection; moved: boolean }
 
 function overlaps(a: Bounds, b: Bounds) {
   return a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top
@@ -144,10 +144,13 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
     const row = rows.find((item) => item.id === id)
     const strip = (event.target as Element).closest('.timeline-clip .trim-keep')
     const width = stage.current?.querySelector('.timeline-ticks')?.getBoundingClientRect().width
-    const clip = row?.selected && strip && !additive && slipping !== id && width && onShift
-      ? { id: row.id, min: -Math.min(ranges?.[row.id]?.[0] ?? 0,
-        (row.lane?.track.samples[0]?.[0] ?? Infinity) / (row.lane?.track.version === 3 ? 1 : TRACKING_FPS)), width, delta: 0 }
-      : undefined
+    let clip: Marquee['clip']
+    if (row?.selected && strip && !additive && slipping !== id && width && onShift) {
+      const own = row.lane ? keyTimes(row.lane.track) : []
+      const group = keyGroup(lanes, row.id, new Set(own), true, Infinity, [])
+      group.min = Math.max(group.min, -(ranges?.[row.id]?.[0] ?? 0))
+      clip = { id: row.id, group, width, delta: 0 }
+    }
     const keys: TrackSelection = new Map()
     if (additive) {
       for (const { id, lane } of rows) {
@@ -165,7 +168,9 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
     if (!active.moved) return
     if (active.clip) {
       const { clip } = active
-      clip.delta = Math.max(clip.min, (end.x - active.start.x) * extent / clip.width)
+      const delta = (end.x - active.start.x) * extent / clip.width
+      clip.delta = Math.max(clip.group.min, Math.min(clip.group.max, delta))
+      setKeys({ group: clip.group, offset: clip.delta })
       setShift({ id: clip.id, delta: clip.delta })
       return
     }
@@ -207,7 +212,8 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
     if (commit) {
       update(event, active, true)
       if (active.clip && active.moved) {
-        onShift?.(active.clip.id, active.clip.delta)
+        const { id, delta, group } = active.clip
+        onShift?.(id, delta, keyMoves(group, delta))
       } else if (!active.moved) {
         const next = new Set(active.rows)
         if (active.row) next.add(active.row)
@@ -219,6 +225,7 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
     setBox(undefined)
     setPreview(undefined)
     setShift(undefined)
+    if (active.clip) setKeys(undefined)
   }
 
   return (

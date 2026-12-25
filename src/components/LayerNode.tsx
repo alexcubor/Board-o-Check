@@ -2,7 +2,7 @@ import { paintText } from '../text'
 import { contours, pathData } from '../vector'
 import { radiusStyle } from '../corners'
 import { strings } from '../i18n'
-import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { syncMute } from '../videoFrames'
 import type { TrackingOffset } from '../layerTracking'
 import type { EraseStroke } from '../eraser'
@@ -12,6 +12,7 @@ import type { BlendMode, LayerItem, Radius } from '../types'
 
 type LayerNodeProps = {
   layer: LayerItem
+  effect?: LayerItem['retouch']
   blendMode: BlendMode
   opacity: number
   src: string | undefined
@@ -32,7 +33,7 @@ type LayerNodeProps = {
   liquifyPreview?: HTMLCanvasElement
 }
 
-export function LayerNode({ layer, blendMode, opacity, src, ready, box, revealed, selected, highlighted, hovered, flush, blur, radius, hideText, cropPreview, trackingOffset, eraseDraft, pixelMaskSrc, liquifyPreview }: LayerNodeProps) {
+export function LayerNode({ layer, effect, blendMode, opacity, src, ready, box, revealed, selected, highlighted, hovered, flush, blur, radius, hideText, cropPreview, trackingOffset, eraseDraft, pixelMaskSrc, liquifyPreview }: LayerNodeProps) {
   const maskId = useId()
   const text = useRef<HTMLCanvasElement>(null)
   useLayoutEffect(() => {
@@ -123,6 +124,7 @@ export function LayerNode({ layer, blendMode, opacity, src, ready, box, revealed
               preload="metadata"
               style={mediaStyle}
             />
+            {effect && <Effect video={video} effect={effect} style={mediaStyle} src={src} />}
             {layer.canvasId === null && <canvas className="layer-media video-preview" style={mediaStyle} hidden aria-hidden="true" />}
           </>
         ) : (
@@ -163,4 +165,50 @@ export function LayerNode({ layer, blendMode, opacity, src, ready, box, revealed
       {pixelMaskSrc && <img className="layer-pixel-mask" src={pixelMaskSrc} alt="" hidden />}
     </div>
   )
+}
+
+function Effect({ video, effect, style, src }: {
+  video: RefObject<HTMLVideoElement | null>
+  effect: NonNullable<LayerItem['retouch']>
+  style: CSSProperties
+  src: string
+}) {
+  const canvas = useRef<HTMLCanvasElement>(null)
+  useLayoutEffect(() => {
+    const element = video.current!
+    const output = canvas.current!
+    const context = output.getContext('2d', { willReadFrequently: true })!
+    let cancelled = false
+    let frame: number | undefined
+    let render: ((context: CanvasRenderingContext2D) => void) | undefined
+    function draw() {
+      if (!render || element.readyState < 2 || element.seeking || element.hasAttribute('data-outside-trim')) return
+      if (output.width !== element.videoWidth || output.height !== element.videoHeight) {
+        output.width = element.videoWidth
+        output.height = element.videoHeight
+      }
+      context.clearRect(0, 0, output.width, output.height)
+      context.drawImage(element, 0, 0)
+      render(context)
+      output.hidden = false
+    }
+    function update() {
+      draw()
+      frame = element.requestVideoFrameCallback(update)
+    }
+    void import('../retouch').then(module => module.renderer(effect)).then(ready => {
+      if (cancelled) return
+      render = ready
+      update()
+    })
+    element.addEventListener('seeked', draw)
+    element.addEventListener('loadeddata', draw)
+    return () => {
+      cancelled = true
+      if (frame !== undefined) element.cancelVideoFrameCallback(frame)
+      element.removeEventListener('seeked', draw)
+      element.removeEventListener('loadeddata', draw)
+    }
+  }, [effect, src, video])
+  return <canvas className="layer-media retouch-media" ref={canvas} hidden style={style} aria-hidden="true" />
 }

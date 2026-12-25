@@ -1,3 +1,4 @@
+import type { KeyMove } from './MotionTimeline'
 import { TextEditor } from './TextEditor'
 import { textStyle, type TextEdit } from '../text'
 import { desktopDrag, usePngDrag, type PngDrag } from '../usePngDrag'
@@ -30,6 +31,7 @@ import { LayerNode } from './LayerNode'
 import { NameField } from './NameField'
 import { formatPixels, PixelField } from './PixelField'
 import { SelectionSize } from './SelectionSize'
+import { Retouch, type RetouchEdit } from './Retouch'
 import { ShortcutHints, type ShortcutGesture } from './ShortcutHints'
 import { ToolBar, type ToolBarProps } from './ToolBar'
 
@@ -240,6 +242,8 @@ type BoardProps = {
   layersRef: RefObject<LayerItem[]>
   mediaUrls: Record<string, string>
   mediaReady: boolean
+  retouch?: RetouchEdit
+  effectPreview?: { layer: LayerItem; effect: LayerItem['retouch'] }
   camera: Camera
   cameraRef: RefObject<Camera>
   selection: string[]
@@ -257,7 +261,7 @@ type BoardProps = {
   onFrame: (time: number, frames: number[], seek: (time: number) => void) => void
   onKeyTime: (layer: LayerItem) => number | undefined
   onTimeline: (id: string) => void
-  onVideoTrim: (id: string, range: TrimRange | undefined, offset: number, delta?: number) => void
+  onVideoTrim: (id: string, range: TrimRange | undefined, offset: number, changes?: KeyMove[]) => void
   selectedId: string | null
   selectedLayerId: string | null
   hoveredLayer?: string
@@ -314,6 +318,8 @@ export function Board({
   layersRef,
   mediaUrls,
   mediaReady,
+  retouch,
+  effectPreview,
   camera,
   cameraRef,
   selection,
@@ -386,7 +392,7 @@ export function Board({
       return next
     })
   }, [])
-  const showSelection = playing.size === 0
+  const showSelection = !retouch && playing.size === 0
   const [held, setHeld] = useState(false)
   const temporary = held && baseTools.tool !== 'select'
   const tools: ToolBarProps = temporary ? { ...baseTools, tool: 'select' } : baseTools
@@ -1905,6 +1911,7 @@ export function Board({
       <LayerNode
         key={layer.id}
         layer={item}
+        effect={retouch?.layer === layer ? undefined : effectPreview?.layer === layer ? effectPreview.effect : layer.retouch}
         revealed={revealHidden && Boolean(layer.hidden)}
         blendMode={blendPreview?.ids.includes(layer.id) ? blendPreview.blendMode : layer.blendMode}
         opacity={opacityPreview?.ids.includes(layer.id) ? opacityPreview.value : layer.opacity ?? 1}
@@ -2557,14 +2564,16 @@ export function Board({
         </div>
       )}
 
+      {retouch && <Retouch edit={retouch} viewport={viewportRef} camera={camera} />}
       <div className="board-controls">
         {transports.map((transport) => {
           const entry = scenes.get(transport.ownerId)
           const selected = selectedTransports.has(transport.ownerId)
           return <VideoTransport key={transport.ownerId} {...transport} area={transportArea}
             mediaUrls={entry?.assets} scene={entry?.scene} onTrim={onVideoTrim} onActivate={onTimeline}
-            previewEnabled={transport.ownerId !== hoverCanvas && !typing && !colorPreview && !weightPreview && !textPreview && !(revealHidden && entry?.scene.layers.some(({ hidden }) => hidden)) && !brushTool && !blurPreview && !blendPreview && !opacityPreview && !radiusDraft && !pen.preview && !pen.draft?.id && crop?.layer.canvasId !== transport.ownerId}
-            shortcut={transport.ownerId === playOwner}
+            previewEnabled={!retouch && !effectPreview && transport.ownerId !== hoverCanvas && !typing && !colorPreview && !weightPreview && !textPreview && !(revealHidden && entry?.scene.layers.some(({ hidden }) => hidden)) && !brushTool && !blurPreview && !blendPreview && !opacityPreview && !radiusDraft && !pen.preview && !pen.draft?.id && crop?.layer.canvasId !== transport.ownerId}
+            effect={transport.standalone ? layers.find(layer => layer.id === transport.ownerId)?.retouch : undefined}
+            shortcut={!retouch && transport.ownerId === playOwner}
             onPlayback={onPlayback}
             onFrame={transport.ownerId === keyOwner ? onFrame : undefined}
             selected={selected} editor={timelineCanvas?.id === transport.ownerId && timelineHost
@@ -2587,6 +2596,7 @@ export function Board({
       {(operationNotice || note) && <div className="drop-note" role="status">{operationNotice || note}</div>}
       {!empty && (
         <ShortcutHints
+          retouch={retouch?.hint}
           erasing={brushTool && !spacePressed}
           maskBrush={maskBrush}
           gesture={shortcutGesture}

@@ -44,10 +44,14 @@ export function cropPixels(layer: LayerItem, media: Media, parent?: Bounds) {
   return output
 }
 
-function videoFrame(video: HTMLVideoElement): Media {
+async function videoFrame(video: HTMLVideoElement, effect?: LayerItem['retouch']) {
   const { videoWidth: width, videoHeight: height } = video
   const frame = surface(width, height)
   frame.drawImage(video, 0, 0)
+  if (effect) {
+    const render = await (await import('./retouch')).renderer(effect)
+    render(frame)
+  }
   return { source: frame.canvas, width, height }
 }
 
@@ -105,7 +109,7 @@ export async function loadMedia(layer: LayerItem, { mediaUrls, viewport, capture
     }
     const preview = visible instanceof HTMLVideoElement && visible.src === url ? visible : undefined
     if (preview && preview.readyState >= 2) {
-      return captureVideoFrame ? videoFrame(preview) : {
+      return captureVideoFrame || layer.retouch ? videoFrame(preview, layer.retouch) : {
         source: preview, width: preview.videoWidth, height: preview.videoHeight,
       }
     }
@@ -134,7 +138,7 @@ export async function loadMedia(layer: LayerItem, { mediaUrls, viewport, capture
         video.onerror = () => finish(false)
         video.src = url
       })
-      return videoFrame(video)
+      return await videoFrame(video, layer.retouch)
     } finally {
       video.removeAttribute('src')
       video.load()

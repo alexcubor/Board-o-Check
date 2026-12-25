@@ -1,3 +1,4 @@
+import type { RetouchEdit } from './Retouch'
 import { useOrder } from './useOrder'
 import { ColorButton } from '../picker/ColorPicker'
 import { fontFamily, fontWeight, systemFonts, textFrame, textStyle, type TextEdit } from '../text'
@@ -15,6 +16,7 @@ import { NameField } from './NameField'
 import { ScrubSlider } from './ScrubSlider'
 
 type Props = {
+  onEffect: (layer: LayerItem, effect: LayerItem['retouch'], preview: boolean) => void
   selectedItems: (CanvasItem | LayerItem)[]
   canvasLayers: LayerItem[]
   onLock: (ids: string[], locked: boolean) => void
@@ -40,6 +42,8 @@ type Props = {
   onRenameVariant: (canvasId: string, variantId: string | undefined, name: string) => void
   onBlurChange: (ids: string[], blur: number | undefined) => void
   onPreviewBlur: (ids: string[], blur: number | null) => void
+  retouch?: RetouchEdit
+  onRetouch: (layer: LayerItem, cancel?: boolean) => void
   onTrack: (ids: string[]) => void
   onKey: (ids: string[]) => void
   onTracking: (ids: string[], action: 'enable' | 'remove' | 'cancel') => void
@@ -60,7 +64,7 @@ function savedWidth() {
 
 export function PropertiesPanel({
   item, selectedItems, canvasLayers, onOrder, onLock, onVisibility, onHoverLayer, onSelectLayers, colorPreview, onColorPreview, onText, onTextPreview, onPaint, onWeight, onExport, timelineOpen, keyMode, neighbors, onJump, onTimeline, onAddVariant, onSelectVariant, onRenameVariant,
-  onBlurChange, onPreviewBlur, onTrack, onKey, onTracking, onTrackingSettings, trackingProgress, sourceFps,
+  onBlurChange, onPreviewBlur, retouch, onRetouch, onEffect, onTrack, onKey, onTracking, onTrackingSettings, trackingProgress, sourceFps,
 }: Props) {
   const trackingControls = { onTrack, onTracking, onTrackingSettings, trackingProgress, sourceFps }
   const selectionCount = selectedItems.length
@@ -193,6 +197,8 @@ export function PropertiesPanel({
             />
             <span className="blur-label" aria-hidden="true">{strings.blur}</span>
           </div>
+          {selectionCount === 1 && layer?.kind === 'video' && !layer.locked && !layer.hidden &&
+            <RetouchControls layer={layer} retouch={retouch} onRetouch={onRetouch} onEffect={onEffect} />}
           {trackingLayers.length > 0 && <TrackingControls layers={trackingLayers} {...trackingControls} />}
           {timelineIds.length > 0 && (
                 <div className="timeline-button" data-open={timelineOpen || undefined}>
@@ -455,6 +461,54 @@ function TextFields({ layer, onText, preview, onColorPreview, onTextPreview }: {
       </div>
     </div>
   </div>
+}
+
+function RetouchControls({ layer, retouch, onRetouch, onEffect }: {
+  layer: LayerItem
+} & Pick<Props, 'retouch' | 'onRetouch' | 'onEffect'>) {
+  const [expanded, setExpanded] = useState(Boolean(layer.retouch))
+  const open = Boolean(retouch) || (expanded && Boolean(layer.retouch))
+  const busy = retouch?.progress !== undefined
+
+  if (!open) return <button type="button" className="property-button tracking-button" aria-expanded={false}
+    onClick={() => {
+      setExpanded(true)
+      if (!layer.retouch) onRetouch(layer)
+    }}>{strings.retouch}</button>
+
+  return <section className="property-group retouch-group" aria-label={strings.retouch}>
+    <h3>
+      <button type="button" aria-expanded disabled={Boolean(retouch)} onClick={() => setExpanded(false)}>
+        {strings.retouch}
+        {!retouch && <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+          <path d="M3 7.5 6 4.5l3 3" fill="none" stroke="currentColor" strokeWidth="1.5" />
+        </svg>}
+      </button>
+    </h3>
+    <div className="tracking-actions">
+      <button type="button" className="property-button tracking-button" disabled={busy || Boolean(retouch && !retouch.mask)}
+        onClick={() => onRetouch(layer)}>
+        {busy ? `${strings.retouch} · ${retouch.progress}%`
+          : retouch?.mask ? strings.applyLogo : retouch ? strings.markLogo : strings.changeLogo}
+      </button>
+      <button type="button" className="property-button tracking-remove"
+        aria-label={retouch ? strings.cancel : strings.removeRetouch}
+        onClick={() => {
+          if (retouch) onRetouch(layer, true)
+          else onEffect(layer, undefined, false)
+        }}>×</button>
+    </div>
+    {layer.retouch && !retouch && ([
+      ['threshold', strings.logoThreshold, 1, 127],
+      ['spread', strings.logoSpread, 0, 15],
+      ['radius', strings.logoRadius, 1, 15],
+    ] as const).map(([key, label, min, max]) => <div className="blur-field" key={key}>
+      <ScrubSlider label={label} minimum={min} maximum={max} value={layer.retouch![key]} step={1} editOnClick
+        onPreview={value => onEffect(layer, value === null ? undefined : { ...layer.retouch!, [key]: value }, true)}
+        onCommit={value => onEffect(layer, { ...layer.retouch!, [key]: value }, false)} />
+      <span className="blur-label" aria-hidden="true">{label}</span>
+    </div>)}
+  </section>
 }
 
 function TrackingControls({ layers, onTrack, onTracking, onTrackingSettings, trackingProgress, sourceFps }: {

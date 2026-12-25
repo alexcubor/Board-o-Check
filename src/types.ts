@@ -138,6 +138,14 @@ export type TextBlock = {
   align: 'left' | 'center' | 'right'
 }
 
+export type RetouchEffect = {
+  area: { x: number; y: number; width: number; height: number }
+  contrast: string
+  threshold: number
+  spread: number
+  radius: number
+}
+
 export type LayerItem = {
   id: string
   sourcePath?: string
@@ -150,6 +158,7 @@ export type LayerItem = {
   videoRange?: TrimRange
   videoOffset?: number
   videoMuted?: boolean
+  retouch?: RetouchEffect
   mediaFit?: 'contain' | 'cover'
   mediaCrop?: MediaCrop
   name: string

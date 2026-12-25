@@ -50,6 +50,12 @@ export function keyGroup(lanes: MotionLane[], id: string, times: Set<number>, in
   return group
 }
 
+export function keyMoves(group: Group, delta: number): KeyMove[] {
+  return [...group.layers].map(([id, { track, times, rate }]) => ({
+    id, track, moves: new Map([...times].map((stamp) => [stamp, stamp / rate + delta])),
+  }))
+}
+
 export type KeyPreview = { group: Group; offset: number }
 
 type Drag = {
@@ -94,9 +100,7 @@ export function MotionTimeline({ layerId, track, selection, multiple, onSelect, 
 
   function apply(active: Group, delta: number) {
     if (Math.abs(delta) < 0.000001) return
-    onRetime([...active.layers].map(([id, { track, times, rate }]) => ({
-      id, track, moves: new Map([...times].map((stamp) => [stamp, stamp / rate + delta])),
-    })))
+    onRetime(keyMoves(active, delta))
   }
 
   function start(event: PointerEvent<HTMLButtonElement>, stamp: number) {

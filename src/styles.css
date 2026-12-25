@@ -1425,16 +1425,21 @@ button {
   pointer-events: none;
 }
 
+.retouch-media,
 .video-preview {
   position: absolute;
   top: 0;
   left: 0;
 }
 
+.retouch-media[hidden],
 .video-preview[hidden] {
   display: none;
 }
 
+.layer-item:has(> .retouch-media:not([hidden])) > video,
+.layer-item:has(> .video-preview:not([hidden])) > .retouch-media,
+.layer-item:has(> video[data-outside-trim]) > .retouch-media,
 .layer-item:has(> .video-preview:not([hidden])) > video,
 .layer-media[data-outside-trim] {
   visibility: hidden;
@@ -1764,8 +1769,7 @@ button {
   margin-inline: var(--timeline-inset);
 }
 
-.timeline-film,
-.timeline-content .motion-lane {
+.timeline-film {
   translate: var(--clip-shift, 0) 0;
 }
 
@@ -2980,6 +2984,67 @@ button {
   background: var(--panel);
   color: var(--text);
   font-size: 13px;
+}
+
+.retouch-area {
+  position: absolute;
+  z-index: 4;
+  overflow: hidden;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.retouch-box {
+  position: absolute;
+  outline: 1px solid var(--accent-ring);
+  pointer-events: none;
+}
+
+.retouch-box canvas {
+  width: 100%;
+  height: 100%;
+}
+
+.retouch-group {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.retouch-group h3 {
+  height: var(--tree-row);
+  padding: 0;
+}
+
+.retouch-group h3 button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 100%;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.retouch-group h3 button:enabled:hover {
+  color: var(--text);
+}
+
+.retouch-group .tracking-button {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.retouch-group .blur-field .property-input {
+  padding-left: 8px;
+}
+
+.retouch-group .blur-field:has(.scrub-slider-editor) .blur-label {
+  display: none;
 }
 
 .delete-heading,

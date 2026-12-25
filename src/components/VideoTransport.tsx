@@ -1,3 +1,4 @@
+import type { KeyMove } from './MotionTimeline'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { strings } from '../i18n'
@@ -71,11 +72,12 @@ function timelineFrames(clips: VideoFrames[], duration: number, cuts: Cut[]) {
 type Props = {
   ownerId: string
   standalone?: boolean
+  effect?: import('../types').RetouchEffect
   box: { left: number; top: number; width: number; height: number }
   mediaKey: string
   clips: { id: string; name: string; hidden?: boolean; range?: TrimRange; offset?: number }[]
   onActivate: (id: string) => void
-  onTrim: (id: string, range: TrimRange | undefined, offset: number, delta?: number) => void
+  onTrim: (id: string, range: TrimRange | undefined, offset: number, changes?: KeyMove[]) => void
   area: TransportArea
   selected: boolean
   shortcut: boolean
@@ -98,7 +100,7 @@ type Props = {
   }
 }
 
-export function VideoTransport({ ownerId, standalone = false, box, mediaKey, clips, onActivate, onTrim, area, selected, shortcut, scene, mediaUrls, previewEnabled, warm, editor, onFrame, onPlayback }: Props) {
+export function VideoTransport({ ownerId, standalone = false, effect, box, mediaKey, clips, onActivate, onTrim, area, selected, shortcut, scene, mediaUrls, previewEnabled, warm, editor, onFrame, onPlayback }: Props) {
   const controls = useRef<HTMLDivElement>(null)
   const current = useRef<PlaybackRun | null>(null)
   const playhead = useRef(0)
@@ -239,7 +241,7 @@ export function VideoTransport({ ownerId, standalone = false, box, mediaKey, cli
     const { videoWidth: width, videoHeight: height } = primary.video
     const bounds = { id: ownerId, name: '', x: 0, y: 0, width, height }
     const source: CanvasScene | undefined = standalone ? {
-      canvas: bounds, layers: [{ ...bounds, canvasId: null, kind: 'video', blendMode: 'normal', videoRange: clips[0]?.range, videoOffset: clips[0]?.offset }], transparent: true,
+      canvas: bounds, layers: [{ ...bounds, canvasId: null, kind: 'video', blendMode: 'normal', retouch: effect, videoRange: clips[0]?.range, videoOffset: clips[0]?.offset }], transparent: true,
     } : scene
     if (!source) return
     setFrameError(false)
@@ -261,7 +263,7 @@ export function VideoTransport({ ownerId, standalone = false, box, mediaKey, cli
       visible.current = null
       cache.dispose()
     }
-  }, [cacheVersion, cutKey, duration, frames, mediaUrls, ownerId, scene, standalone, times])
+  }, [cacheVersion, cutKey, duration, effect, frames, mediaUrls, ownerId, scene, standalone, times])
 
   useLayoutEffect(() => {
     const cache = pixels.current
@@ -273,7 +275,7 @@ export function VideoTransport({ ownerId, standalone = false, box, mediaKey, cli
       visible.current = null
       cache.suspend()
     }
-  }, [cacheVersion, duration, frames, mediaUrls, scene, times, usePixels])
+  }, [cacheVersion, duration, effect, frames, mediaUrls, scene, times, usePixels])
 
   function finish(run: PlaybackRun) {
     current.current = null
@@ -531,13 +533,13 @@ export function VideoTransport({ ownerId, standalone = false, box, mediaKey, cli
     }
   }, [editorOpen, shortcut])
 
-  function shiftClip(id: string, delta: number) {
+  function shiftClip(id: string, delta: number, changes: KeyMove[]) {
     if (Math.abs(delta) < 0.000001) return
     const clip = clips.find((item) => item.id === id)
     if (!clip) return
     const [start, end] = clip.range ?? [0, lengths[id]]
     if (current.current) finish(current.current)
-    onTrim(id, [start + delta, end + delta], (clip.offset ?? 0) - delta, delta)
+    onTrim(id, [start + delta, end + delta], (clip.offset ?? 0) - delta, changes)
   }
 
   function startTrim(id: string) {

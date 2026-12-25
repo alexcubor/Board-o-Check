@@ -159,6 +159,17 @@ function readTracking(value: unknown, layer: Bounds): LayerTracking | undefined 
   }
 }
 
+function readRetouch(value: LayerItem['retouch']) {
+  if (!value) return
+  const { area, contrast, threshold, spread, radius } = value
+  if (!area || ![area.x, area.y, area.width, area.height, threshold, spread, radius].every(Number.isSafeInteger) ||
+    area.x < 0 || area.y < 0 || area.width <= 0 || area.height <= 0 || threshold < 1 || threshold > 127 ||
+    spread < 0 || spread > 15 || radius < 1 || radius > 15 || typeof contrast !== 'string') return
+  const length = area.width * area.height
+  if (contrast.length !== Math.ceil(length / 3) * 4 || !/^[a-zA-Z0-9+/]+={0,2}$/.test(contrast)) return
+  return value
+}
+
 export function readLayer(value: unknown): LayerItem | null {
   if (!value || typeof value !== 'object') return null
   const item = value as Partial<LayerItem>
@@ -195,6 +206,7 @@ export function readLayer(value: unknown): LayerItem | null {
   const videoOffset = videoRange && Number.isFinite(offset) && offset >= -videoRange[0] ? offset || undefined : undefined
   return {
     id, mediaId, canvasId, kind, vector, text, name, x, y, width, height, blendMode, hidden, videoRange, videoOffset,
+    retouch: kind === 'video' ? readRetouch(item.retouch) : undefined,
     projectFile: item.projectFile === true || undefined,
     sourcePath: typeof item.sourcePath === 'string' && item.sourcePath.startsWith('/') ? item.sourcePath : undefined,
     locked: item.locked === true || undefined,

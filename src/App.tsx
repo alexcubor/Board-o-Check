@@ -9,6 +9,8 @@ import { Board } from './components/Board'
 import { FolderControls } from './components/FolderControls'
 import { ContextMenu } from './components/ContextMenu'
 import { WindowBar } from './components/WindowBar'
+import type { RetouchEffect } from './types'
+import { useRetouch } from './components/Retouch'
 import { PropertiesPanel } from './components/PropertiesPanel'
 import { CanvasTimeline, type TimelineRow } from './components/CanvasTimeline'
 import { bridgeFile, useBoardBridge, type BoardCommand } from './boardBridge'
@@ -203,6 +205,7 @@ export function App() {
   const timelineId = selection.reduce<string | null>((canvasId, id) =>
     timelines.includes(id) ? layers.find((layer) => layer.id === id)?.canvasId ?? canvasId : canvasId, null)
   const [hoveredLayer, setHoveredLayer] = useState<string>()
+  const [effectPreview, setEffect] = useState<{ layer: LayerItem; effect: RetouchEffect }>()
   const [textPreview, setTextPreview] = useState<LayerItem>()
   const [weightPreview, setWeightPreview] = useState<LayerItem>()
   const [colorPreview, setColorPreview] = useState<ColorPreview>()
@@ -610,20 +613,13 @@ export function App() {
     }
   }, [commitDoc, openingRef, pruneMedia])
 
-  const commitTrim = useCallback((id: string, range: TrimRange | undefined, offset: number, delta = 0) => {
-    if (openingRef.current || gestureBefore.current || trackingJob.current) return
-    const layer = layersRef.current.find((item) => item.id === id)
-    if (!layer || layer.kind !== 'video' || (layer.videoRange?.[0] === range?.[0] && layer.videoRange?.[1] === range?.[1] && (layer.videoOffset ?? 0) === offset)) return
-    let tracking = layer.tracking
-    if (delta && tracking?.samples.length) {
-      const rate = tracking.version === 3 ? 1 : TRACKING_FPS
-      tracking = retimeKeys(tracking, new Map(keyTimes(tracking).map((stamp) => [stamp, stamp / rate + delta])))
-      setTrackSelection(new Map())
-    }
+  function applyRetouch(layer: LayerItem, effect?: RetouchEffect) {
+    if (openingRef.current || gestureBefore.current || !layersRef.current.includes(layer)) return
     commitDoc((doc) => ({
-      ...doc, layers: doc.layers.map((item) => item === layer ? { ...layer, tracking, videoRange: range, videoOffset: offset || undefined } : item),
+      ...doc,
+      layers: doc.layers.map((item) => item === layer ? { ...layer, retouch: effect } : item),
     }))
-  }, [commitDoc, openingRef])
+  }
 
   const closeLayerMenu = useCallback(() => setLayerMenu(null), [])
 
@@ -1492,7 +1488,7 @@ export function App() {
     commitDoc((doc) => ({ ...doc, layers: doc.layers.map((item) => item === layer ? { ...layer, tracking } : item) }))
   }, [canEditKeys, commitDoc, openingRef])
 
-  const retimePoints = useCallback((changes: KeyMove[]) => {
+  const retimePoints = useCallback((changes: KeyMove[], clip?: { id: string; range?: TrimRange; offset: number }) => {
     if (openingRef.current || gestureBefore.current || trackingJob.current) return
     const updates = new Map<string, LayerItem>()
     const selected: TrackSelection = new Map()
@@ -1502,11 +1498,25 @@ export function App() {
       const tracking = retimeKeys(track, moves)
       if (tracking === track) return
       updates.set(id, { ...layer, tracking })
-      selected.set(id, { trackingId: tracking.id, times: new Set(moves.values()) })
+      const previous = trackSelection.get(id)
+      if (previous?.trackingId === track.id) {
+        const times = new Set([...previous.times].map(stamp => moves.get(stamp) ?? stamp))
+        selected.set(id, { trackingId: tracking.id, times })
+      }
+    }
+    if (clip) {
+      const layer = updates.get(clip.id) ?? layersRef.current.find(item => item.id === clip.id)
+      if (!layer || layer.kind !== 'video' || layer.locked ||
+        (layer.videoRange?.[0] === clip.range?.[0] && layer.videoRange?.[1] === clip.range?.[1] && (layer.videoOffset ?? 0) === clip.offset)) return
+      updates.set(clip.id, { ...layer, videoRange: clip.range, videoOffset: clip.offset || undefined })
     }
     commitDoc((doc) => ({ ...doc, layers: doc.layers.map((item) => updates.get(item.id) ?? item) }))
-    setTrackSelection(selected)
-  }, [canEditKeys, commitDoc, openingRef])
+    if (changes.length) setTrackSelection(selected)
+  }, [canEditKeys, commitDoc, openingRef, trackSelection])
+
+  const commitTrim = useCallback((id: string, range: TrimRange | undefined, offset: number, changes: KeyMove[] = []) => {
+    retimePoints(changes, { id, range, offset })
+  }, [retimePoints])
 
   const removePoints = useCallback(() => {
     if (!trackSelection.size || gestureBefore.current || trackingJob.current) return
@@ -2241,6 +2251,7 @@ export function App() {
   const selectedItem = layers.find((layer) => layer.id === selectedLayerId) ??
     canvases.find((canvas) => canvas.id === selectedId)
   const selectedLayers = layers.filter((layer) => selection.includes(layer.id))
+  const retouch = useRetouch(selection.length === 1 ? selectedLayers[0] : undefined, mediaUrls, applyRetouch)
   const selectedItems = selection.flatMap((id) => {
     const item = layers.find((layer) => layer.id === id) ?? canvases.find((canvas) => canvas.id === id)
     return item ? [item] : []
@@ -2306,6 +2317,8 @@ export function App() {
           layersRef={layersRef}
           mediaUrls={mediaUrls}
           mediaReady={mediaReady}
+          retouch={retouch.active}
+          effectPreview={effectPreview}
           camera={camera}
           cameraRef={cameraRef}
           selection={selection}
@@ -2419,6 +2432,12 @@ export function App() {
           commitDoc((doc) => ({ canvases: doc.canvases.map(apply), layers: doc.layers.map(apply) }))
         }}
         onPreviewBlur={previewBlur}
+        retouch={retouch.active}
+        onRetouch={retouch.button}
+        onEffect={(layer, effect, preview) => {
+          if (preview) setEffect(effect ? { layer, effect } : undefined)
+          else applyRetouch(layer, effect)
+        }}
         onTrack={runTracking}
         onTracking={setLayerTracking}
         onKey={cycleKeys}

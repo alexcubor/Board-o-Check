@@ -13,7 +13,7 @@ export type CanvasScene = {
   clips?: Map<string, Bounds & { radius?: Radius }>
 }
 
-type Decoder = { sink: VideoSampleSink; times: number[]; raster: CanvasRenderingContext2D }
+type Decoder = { effect?: (context: CanvasRenderingContext2D) => void; sink: VideoSampleSink; times: number[]; raster: CanvasRenderingContext2D }
 type Entry = { layer: LayerItem; mask?: HTMLImageElement } & ({ media: Media } | { decoder: Decoder })
 
 export async function makeRenderer(
@@ -40,7 +40,8 @@ export async function makeRenderer(
     }
     const { track, times } = await open(layer.id)
     if (!await track.canDecode()) throw new Error('Cannot decode canvas video')
-    entries.push({ layer, mask, decoder: { sink: new VideoSampleSink(track), times, raster: surface(1, 1) } })
+    const effect = layer.retouch && await (await import('./retouch')).renderer(layer.retouch)
+    entries.push({ layer, mask, decoder: { effect, sink: new VideoSampleSink(track), times, raster: surface(1, 1) } })
   }
 
   async function draw(times: number[], write: (index: number) => void | Promise<void>, timeline = times) {
@@ -70,7 +71,7 @@ export async function makeRenderer(
             if (!sample) throw new Error('Missing decoded canvas frame')
             try {
               const { raster } = entry.decoder
-              const ratio = Math.min(1, Math.max(width, height) / Math.max(sample.displayWidth, sample.displayHeight))
+              const ratio = entry.decoder.effect ? 1 : Math.min(1, Math.max(width, height) / Math.max(sample.displayWidth, sample.displayHeight))
               const w = Math.max(1, Math.round(sample.displayWidth * ratio))
               const h = Math.max(1, Math.round(sample.displayHeight * ratio))
               if (raster.canvas.width !== w || raster.canvas.height !== h) {
@@ -79,6 +80,7 @@ export async function makeRenderer(
               }
               raster.clearRect(0, 0, w, h)
               sample.draw(raster, 0, 0, w, h)
+              entry.decoder.effect?.(raster)
               media = { source: raster.canvas, width: w, height: h }
             } finally {
               sample.close()
