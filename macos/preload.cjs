@@ -26,7 +26,7 @@ contextBridge.exposeInMainWorld('boardDesktopFolders', {
 })
 
 contextBridge.exposeInMainWorld('boardDesktopDrag', {
-  prepare: (images) => ipcRenderer.invoke('board-drag:prepare', images),
+  prepare: (files) => ipcRenderer.invoke('board-drag:prepare', files),
   start: (id) => ipcRenderer.send('board-drag:start', id),
   release: (id) => ipcRenderer.send('board-drag:release', id),
   watch: (enabled) => ipcRenderer.send('board-drag:watch', enabled),

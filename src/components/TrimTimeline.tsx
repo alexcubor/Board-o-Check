@@ -9,6 +9,7 @@ type Props = {
   frames: number[]
   targets?: number[]
   children?: ReactNode
+  overlay?: ReactNode
   offset?: number
   slipping?: boolean
   onSlip?: (offset: number) => void
@@ -17,7 +18,7 @@ type Props = {
   onEnd: (commit: boolean) => void
 }
 
-export function TrimTrack({ duration, sourceLength = duration, range, frames, targets, children, offset = 0, slipping, onSlip, onChange, onStart, onEnd }: Props) {
+export function TrimTrack({ duration, sourceLength = duration, range, frames, targets, children, overlay, offset = 0, slipping, onSlip, onChange, onStart, onEnd }: Props) {
   const track = useRef<HTMLDivElement>(null)
   const grab = useRef<{ edge: 0 | 1; offset: number; pointer: number } | null>(null)
   const slip = useRef<{ x: number; offset: number } | null>(null)
@@ -70,6 +71,7 @@ export function TrimTrack({ duration, sourceLength = duration, range, frames, ta
 
   function resize(event: PointerEvent<HTMLDivElement>) {
     const element = event.currentTarget
+    if ((event.target as Element).closest('.fade-handle')) return
     const box = element.getBoundingClientRect()
     const x = event.clientX - box.left
     if (grab.current) {
@@ -122,6 +124,7 @@ export function TrimTrack({ duration, sourceLength = duration, range, frames, ta
         onPointerMove={slide}
         onPointerUp={(event) => { slide(event); finish(true) }}
         onLostPointerCapture={() => finish(false)} />
+      {overlay}
     </div>
   )
 }

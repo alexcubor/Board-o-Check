@@ -13,6 +13,17 @@ export function VisibilityIcon({ hidden }: { hidden: boolean }) {
   )
 }
 
+export function SoundIcon({ muted }: { muted: boolean }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+      strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2 6h2.5L8 3v10l-3.5-3H2z" />
+      <path d={muted ? 'm10.5 6 3.5 4m0-4-3.5 4'
+        : 'M10.5 6a3 3 0 0 1 0 4m1.7-5.8a5.4 5.4 0 0 1 0 7.6'} />
+    </svg>
+  )
+}
+
 export function LockIcon({ locked }: { locked: boolean }) {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" stroke="currentColor" fill="none"

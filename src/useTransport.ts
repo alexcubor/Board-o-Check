@@ -55,7 +55,7 @@ export function useTransport(viewportRef: RefObject<HTMLDivElement | null>) {
       let distance = FADE_DISTANCE
       const bounds = viewport.getBoundingClientRect()
       for (const transport of viewport.querySelectorAll<HTMLElement>(`${TRANSPORT}:not([hidden])`)) {
-        if (!overlaps(transport.getBoundingClientRect(), bounds)) continue
+        if (transport.inert || !overlaps(transport.getBoundingClientRect(), bounds)) continue
         if (transport.matches(ACTIVE)) active = transport
         if (transport.hasAttribute('data-editing')) editing = transport
         if (transport.hasAttribute('data-playing')) playing = transport

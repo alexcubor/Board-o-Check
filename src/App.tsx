@@ -29,6 +29,8 @@ import {
   clamp,
   DEFAULT_CANVAS_HEIGHT,
   DEFAULT_CANVAS_WIDTH,
+  canvasAtPoint,
+  screenToWorld,
   fitCamera,
   freeBoardPosition,
   MIN_CANVAS,
@@ -43,6 +45,8 @@ import {
 import {
   deleteVideoBlob,
   hasTransferFiles,
+  isAudioFile,
+  probeAudio,
   isImageFile,
   isMediaFile,
   isVideoFile,
@@ -58,7 +62,7 @@ import {
   trimImages,
 } from './media'
 import { loadCanvases, loadLayers, saveCanvases, saveLayers } from './storage'
-import type { BlendMode, BoardDocument as Doc, Camera, CanvasItem, CanvasVariant, Editing, LayerItem, Radius, TrackSelection, TrackingSample, TrackingSettings, TrimRange } from './types'
+import type { BlendMode, BoardDocument as Doc, Camera, CanvasItem, CanvasVariant, Editing, Fade, LayerItem, Radius, TrackSelection, TrackingSample, TrackingSettings, TrimRange } from './types'
 import { useBoardFolder, type FolderSession } from './useBoardFolder'
 import { useFps } from './useFps'
 import { frameIndex } from './videoFrames'
@@ -178,8 +182,8 @@ export function App() {
   const seekKey = useRef<((time: number) => void) | undefined>(undefined)
   const [neighbors, setNeighbors] = useState<{ previous?: number; next?: number }>({})
   const timelineLayers = useMemo(() => layers.filter((layer) =>
-    selection.includes(layer.id) && !layer.locked && layer.canvasId !== null), [layers, selection])
-  const animated = timelineLayers.find((layer) => layer.tracking?.samples.length)
+    selection.includes(layer.id) && !layer.locked && (layer.canvasId !== null || layer.kind === 'audio')), [layers, selection])
+  const animated = timelineLayers.find((layer) => layer.kind !== 'audio' && layer.tracking?.samples.length)
   const clock = layers.find(({ id }) => id === animated?.tracking?.clockId)
   const keyOwner = clock ? clock.canvasId ?? clock.id : animated?.canvasId ?? undefined
   const onFrame = useCallback((time: number, frames: number[], seek: (time: number) => void) => {
@@ -187,7 +191,7 @@ export function App() {
     seekKey.current = seek
     let previous: number | undefined
     let next: number | undefined
-    const modes = timelineLayers.map(({ tracking }) => {
+    const modes = timelineLayers.filter(layer => layer.kind !== 'audio').map(({ tracking }) => {
       if (!tracking) return
       const stamp = keyAt(tracking, time, frames)
       const rate = tracking.version === 3 ? 1 : TRACKING_FPS
@@ -200,10 +204,11 @@ export function App() {
       if (stamp !== undefined) return tracking.easing?.[stamp] ?? 'linear'
     })
     setNeighbors((current) => current.previous === previous && current.next === next ? current : { previous, next })
-    setActiveKey(modes.every((mode) => mode === 'both') ? 'both' : modes.every(Boolean) ? 'linear' : undefined)
+    setActiveKey(modes.length && modes.every((mode) => mode === 'both') ? 'both' : modes.every(Boolean) ? 'linear' : undefined)
   }, [timelineLayers])
-  const timelineId = selection.reduce<string | null>((canvasId, id) =>
-    timelines.includes(id) ? layers.find((layer) => layer.id === id)?.canvasId ?? canvasId : canvasId, null)
+  const timelineLayer = selection.slice().reverse().map(id => timelineLayers.find(layer => layer.id === id))
+    .find(layer => layer && timelines.includes(layer.id))
+  const timelineId = timelineLayer?.canvasId ?? timelineLayer?.id ?? null
   const [hoveredLayer, setHoveredLayer] = useState<string>()
   const [effectPreview, setEffect] = useState<{ layer: LayerItem; effect: RetouchEffect }>()
   const [textPreview, setTextPreview] = useState<LayerItem>()
@@ -648,7 +653,7 @@ export function App() {
       try {
         for (const original of doc.layers) {
           let item: LayerItem = original === layer ? local : original
-          if (item.kind !== 'video' && !item.locked && (original === layer || (parent && item.canvasId === parent.id))) {
+          if (item.kind !== 'video' && item.kind !== 'audio' && !item.locked && (original === layer || (parent && item.canvasId === parent.id))) {
             const media = await loadMedia(item, source)
             const raster = !item.maskDisabled && (item.pixelMaskId || item.eraseStrokes?.length)
               ? await layerPixels(item, media, source) : undefined
@@ -684,6 +689,7 @@ export function App() {
     setOperationNotice(prompt ? strings.smartSelecting : null)
     selectItems([id])
     try {
+      if (layer.kind === 'audio') return
       const area = await selectLayerPixels(layer, parent, { mediaUrls, viewport: viewportRef.current, captureVideoFrame: Boolean(prompt) }, prompt)
       if (request !== selectionRequest.current || openingRef.current) return
       if (prompt && (selectionRef.current.at(-1) !== id || !layersRef.current.includes(layer) ||
@@ -786,6 +792,7 @@ export function App() {
       return
     }
     const allHidden = selected.every(({ hidden }) => hidden)
+    if (selected.some(layer => layer.kind === 'audio')) return
     const videoMerge = !single && selected.some(({ kind, hidden }) => kind === 'video' && (!hidden || allHidden))
     const maskless = { ...top, pixelMaskId: undefined, eraseStrokes: undefined, maskDisabled: undefined }
     if (single) {
@@ -1506,7 +1513,7 @@ export function App() {
     }
     if (clip) {
       const layer = updates.get(clip.id) ?? layersRef.current.find(item => item.id === clip.id)
-      if (!layer || layer.kind !== 'video' || layer.locked ||
+      if (!layer || (layer.kind !== 'video' && layer.kind !== 'audio') || layer.locked ||
         (layer.videoRange?.[0] === clip.range?.[0] && layer.videoRange?.[1] === clip.range?.[1] && (layer.videoOffset ?? 0) === clip.offset)) return
       updates.set(clip.id, { ...layer, videoRange: clip.range, videoOffset: clip.offset || undefined })
     }
@@ -1555,10 +1562,21 @@ export function App() {
     return layersRef.current.find((layer) => layer.id === id)
   }, [setVisibility])
 
+  const setFade = useCallback((id: string, fade: Fade) => {
+    if (openingRef.current || gestureBefore.current || trackingJob.current) return
+    const layer = layersRef.current.find(item => item.id === id)
+    if (!layer || layer.locked || layer.kind !== 'audio') return
+    const audioFade = fade[0] || fade[1] ? fade : undefined
+    commitDoc(doc => ({
+      ...doc,
+      layers: doc.layers.map(item => item === layer ? { ...item, audioFade } : item),
+    }))
+  }, [commitDoc, openingRef])
+
   const setMute = useCallback((id: string, muted: boolean) => {
     if (openingRef.current || gestureBefore.current) return
     const layer = layersRef.current.find((item) => item.id === id)
-    if (layer?.kind !== 'video' || Boolean(layer.videoMuted) === muted) return
+    if (!layer || (layer.kind !== 'video' && layer.kind !== 'audio') || Boolean(layer.videoMuted) === muted) return
     commitDoc((doc) => ({
       ...doc,
       layers: doc.layers.map((item) => item === layer ? { ...item, videoMuted: muted || undefined } : item),
@@ -1574,6 +1592,29 @@ export function App() {
       layers: doc.layers.map((item) => item.id === id ? { ...item, maskDisabled: !item.maskDisabled || undefined } : item),
     }))
   }, [commitDoc, openingRef])
+
+  function dropLayer(layer: LayerItem, x: number, y: number) {
+    if (layer.kind !== 'audio') return false
+    const viewport = viewportRef.current
+    const target = document.elementFromPoint(x, y)
+    if (!viewport?.contains(target)) return false
+    if (target?.closest('.board-tools, .board-corner, .playback-transport, .layer-heading')) return true
+    if (layer.locked || openingRef.current || gestureBefore.current || trackingJob.current || !layersRef.current.includes(layer)) return true
+    const bounds = viewport.getBoundingClientRect()
+    const point = screenToWorld(cameraRef.current, x - bounds.left, y - bounds.top)
+    const canvases = canvasesRef.current.filter(canvas => !canvas.hidden)
+    const canvas = canvasAtPoint(canvases, point.x, point.y, layer.canvasId)
+    const frameId = target?.closest<HTMLElement>('.frame-anchor')?.dataset.id
+    if (canvas?.id === layer.canvasId || canvases.some(item => item.locked && item.id === frameId)) return true
+    const moved = {
+      ...layer, canvasId: canvas?.id ?? null,
+      x: point.x - (canvas?.x ?? 0) - layer.width / 2,
+      y: point.y - (canvas?.y ?? 0) - layer.height / 2,
+    }
+    commitDoc(doc => ({ ...doc, layers: [...doc.layers.filter(item => item !== layer), moved] }))
+    if (!layersRef.current.includes(layer)) setItems([layer.id])
+    return true
+  }
 
   const reorder = useCallback((rows: LayerItem[]) => {
     if (openingRef.current || gestureBefore.current || trackingJob.current) return
@@ -1685,8 +1726,8 @@ export function App() {
       for (const file of files.filter(isMediaFile)) {
         const id = crypto.randomUUID()
         const svg = placement?.kind === 'drop' && /\.svg$/i.test(file.name) ? readSvg(await file.text()) : undefined
-        const kind: LayerItem['kind'] = isVideoFile(file) ? 'video' : 'image'
-        const meta = svg ?? (kind === 'video' ? await probeVideo(file) : await probeImage(file, Boolean(bridge)))
+        const kind: LayerItem['kind'] = isAudioFile(file) ? 'audio' : isVideoFile(file) ? 'video' : 'image'
+        const meta = svg ?? (kind === 'audio' ? await probeAudio(file) : kind === 'video' ? await probeVideo(file) : await probeImage(file, Boolean(bridge)))
         if (openingRef.current || folderSession.current !== session) break
         const vector = svg && svgVector(svg)
         if (vector) {
@@ -1760,8 +1801,8 @@ export function App() {
           kind: vector ? 'vector' : kind,
           vector,
           sourcePath: placement?.kind === 'drop' ? placement.paths.get(file) : undefined,
-          name: framed?.name ?? bridge?.name ?? mediaLabel(file.name, kind === 'video' ? strings.video : strings.picture),
-          ...boxes[index],
+          name: framed?.name ?? bridge?.name ?? mediaLabel(file.name, kind === 'audio' ? strings.audio : kind === 'video' ? strings.video : strings.picture),
+          ...(kind === 'audio' ? { ...meta, x: x - meta.width / 2, y: y - meta.height / 2 + index * (meta.height + 16) } : boxes[index]),
           blendMode: 'normal',
           mediaFit: framed ? 'contain' : undefined,
         }
@@ -2257,12 +2298,12 @@ export function App() {
     return item ? [item] : []
   })
   const timelineCanvas = canvases.find(({ id }) => id === timelineId)
-  const timelineHasVideo = Boolean(timelineId && layers.some((layer) =>
-    layer.canvasId === timelineId && layer.kind === 'video' && mediaUrls[layer.mediaId ?? layer.id]))
-  const timelineRows = timelineCanvas ? layers.flatMap((layer): TimelineRow[] => {
-    if (layer.locked || layer.canvasId !== timelineId || !timelines.includes(layer.id)) return []
+  const timelineHasMedia = Boolean(timelineId && layers.some((layer) =>
+    (layer.canvasId ?? layer.id) === timelineId && (layer.kind === 'video' || layer.kind === 'audio') && mediaUrls[layer.mediaId ?? layer.id]))
+  const timelineRows = timelineId ? layers.flatMap((layer): TimelineRow[] => {
+    if (layer.locked || (layer.canvasId ?? layer.id) !== timelineId || !timelines.includes(layer.id)) return []
     const { id, name, kind, hidden, tracking } = layer
-    const lane = !layer.locked && !hidden && tracking?.samples.length ? {
+    const lane = kind !== 'audio' && !hidden && tracking?.samples.length ? {
       layerId: id, track: tracking, selection: trackSelection.get(id),
       multiple: trackSelection.size > 1 || (trackSelection.get(id)?.times.size ?? 0) > 1,
       onSelect: (hits: TrackSelection, additive: boolean) => {
@@ -2270,10 +2311,12 @@ export function App() {
         selectPoints(hits, additive)
       }, onRetime: retimePoints, onEase: toggleKeyEase,
     } : undefined
-    const video = kind === 'video'
-    return [{ id, name, selected: selection.includes(id), video, src: video ? mediaUrls[layer.mediaId ?? id] : undefined, hidden, muted: layer.videoMuted, lane }]
+    const media = kind === 'video' || kind === 'audio'
+    return [{ id, name, selected: selection.includes(id), kind, src: media ? mediaUrls[layer.mediaId ?? id] : undefined, hidden, muted: layer.videoMuted, lane,
+      fade: layer.audioFade, onFade: kind === 'audio' ? setFade : undefined }]
   }) : []
   function orderTimeline(ids: string[]) {
+    if (!timelineCanvas) return
     const stack = layersRef.current.filter((layer) => layer.canvasId === timelineId)
     const byId = new Map(stack.map((layer) => [layer.id, layer]))
     const visible = new Set(ids)
@@ -2397,7 +2440,7 @@ export function App() {
           viewportRef={viewportRef}
         />
         <div className="timeline-host" hidden={!timelineId} ref={setTimelineHost}>
-          {timelineCanvas && !timelineHasVideo && <CanvasTimeline name={timelineCanvas.name}
+          {timelineCanvas && !timelineHasMedia && <CanvasTimeline name={timelineCanvas.name}
             rows={timelineRows} onOrder={orderTimeline} onRows={selectItems} onSelect={selectPoints} onRename={rename} onVisibility={setLayerVisibility} onMute={setMute} />}
         </div>
       </div>
@@ -2417,11 +2460,12 @@ export function App() {
           ? current.filter((id) => !ids.includes(id)) : [...new Set([...current, ...ids])])}
         selectedItems={selectedItems}
         canvasLayers={activeViewCanvasId ? layers.filter(({ canvasId }) => canvasId === activeViewCanvasId) : []}
-        onLock={setLock}
         onVisibility={setVisibility}
         onHoverLayer={setHoveredLayer}
         onSelectLayers={selectItems}
         onOrder={reorder}
+        onMute={setMute}
+        onDrop={dropLayer}
         sourceFps={sourceFps}
         onExport={(items) => exportPng(items, { canvases, layers }, { mediaUrls, viewport: viewportRef.current })}
         onAddVariant={addCanvasVariant}
@@ -2471,7 +2515,9 @@ export function App() {
             ...(menuLayer.sourcePath ? [{
               id: 'unlink', label: strings.unlinkFile, action: () => void unlinkFile(menuLayer),
             }] : []),
-            { id: 'pixels', label: strings.selectLayerPixels, action: () => { closeLayerMenu(); void loadPixelSelection(menuLayer.id) } },
+            ...(menuLayer.kind === 'audio' ? [] : [
+              { id: 'pixels', label: strings.selectLayerPixels, action: () => { closeLayerMenu(); void loadPixelSelection(menuLayer.id) } },
+            ]),
             ...(menuLayer.pixelMaskId || menuLayer.eraseStrokes?.length ? [{
               id: 'mask',
               label: menuLayer.maskDisabled ? strings.enableLayerMask : strings.disableLayerMask,

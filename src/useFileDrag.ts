@@ -3,14 +3,14 @@ import { renderPng } from './exportPng'
 import type { BoardDocument, CanvasItem, LayerItem } from './types'
 
 type DesktopDrag = {
-  prepare(images: { name: string; data: Uint8Array }[]): Promise<string>
+  prepare(files: { name: string; data: Uint8Array }[]): Promise<string>
   start(id: string): void
   release(id: string): void
   watch(enabled: boolean): void
   onOutside(listener: () => void): () => void
 }
 
-export type PngDrag = {
+export type FileDrag = {
   transfer(finish: () => void, fail: () => void): void
   cancel(): void
 }
@@ -38,7 +38,7 @@ function dragItems(doc: BoardDocument, ids: string[]) {
   const selected = new Set(ids)
   const items: (CanvasItem | LayerItem)[] = doc.canvases.filter(({ id }) => selected.has(id))
   for (const layer of doc.layers) {
-    if (selected.has(layer.id) && !layer.hidden && (layer.canvasId === null || !selected.has(layer.canvasId))) items.push(layer)
+    if (layer.kind !== 'audio' && selected.has(layer.id) && !layer.hidden && (layer.canvasId === null || !selected.has(layer.canvasId))) items.push(layer)
   }
   return items
 }
@@ -56,18 +56,27 @@ function prepareJob(desktop: DesktopDrag, options: Options, ids: string[]): Job 
     start() {
       return job.result ??= (async () => {
         if (!items.length) return
-        const images = []
+        const files = []
         for (const item of items) {
           if (job.obsolete && !job.keep) return
-          const png = await renderPng(item, options, { mediaUrls: options.mediaUrls, viewport: root, captureVideoFrame: true })
-          images.push({ name: item.name, data: new Uint8Array(await png.arrayBuffer()) })
+          const layers = 'canvasId' in item ? [] : options.layers.filter(layer => layer.canvasId === item.id && !layer.hidden)
+          let blob: Blob
+          if (!('canvasId' in item) && layers.some(layer => layer.kind === 'video')) {
+            const { renderMergedVideo } = await import('./mergeVideo')
+            const result = await renderMergedVideo(layers, options.canvases, options.mediaUrls,
+              () => !job.obsolete || job.keep > 0, item)
+            blob = result.blob
+          } else {
+            blob = await renderPng(item, options, { mediaUrls: options.mediaUrls, viewport: root, captureVideoFrame: true })
+          }
+          files.push({ name: item.name, data: new Uint8Array(await blob.arrayBuffer()) })
         }
         if (job.obsolete && !job.keep) return
-        job.ready = await desktop.prepare(images)
+        job.ready = await desktop.prepare(files)
         job.release()
         return job.ready
       })().catch((error) => {
-        if (job.keep) console.warn('Could not prepare PNG drag', error)
+        if (job.keep) console.warn('Could not prepare file drag', error)
         return undefined
       })
     },
@@ -80,7 +89,7 @@ function prepareJob(desktop: DesktopDrag, options: Options, ids: string[]): Job 
   return job
 }
 
-export function usePngDrag(options: Options) {
+export function useFileDrag(options: Options) {
   const { canvases, layers, selection, mediaUrls, viewport, enabled } = options
   const desktop = desktopDrag()
   const prepared = useRef<Job | null>(null)
@@ -100,30 +109,20 @@ export function usePngDrag(options: Options) {
       window.clearTimeout(timer)
       prepared.current = prepareJob(desktop!, options, selection)
       const next = prepared.current
-      timer = window.setTimeout(() => { void next.start() }, 160)
+      const video = layers.some(layer => layer.kind === 'video' && !layer.hidden && layer.canvasId && selected.has(layer.canvasId))
+      timer = window.setTimeout(() => { void next.start() }, video ? 500 : 160)
     }
 
     function frame(event: Event) {
       if (!(event.target instanceof HTMLVideoElement) || (event.type === 'seeked' && !event.target.paused)) return
       const layer = event.target.closest<HTMLElement>('[data-layer-id]')?.dataset.layerId
-      const canvas = event.target.closest<HTMLElement>('.frame-anchor')?.dataset.id
-      if ((layer && selected.has(layer)) || (canvas && selected.has(canvas))) replace()
+      if (layer && selected.has(layer)) replace()
     }
 
-    const observer = new MutationObserver((changes) => {
-      if (changes.some(({ target }) => {
-        const canvas = (target as HTMLElement).closest<HTMLElement>('.frame-anchor')?.dataset.id
-        return canvas && selected.has(canvas) && !root.querySelector(
-          `.playback-transport[data-playing][data-owner-id="${CSS.escape(canvas)}"]`,
-        )
-      })) replace()
-    })
-    observer.observe(root, { subtree: true, attributes: true, attributeFilter: ['data-frame-time'] })
     root.addEventListener('pause', frame, true)
     root.addEventListener('seeked', frame, true)
     replace()
     return () => {
-      observer.disconnect()
       root.removeEventListener('pause', frame, true)
       root.removeEventListener('seeked', frame, true)
       window.clearTimeout(timer)
@@ -136,7 +135,7 @@ export function usePngDrag(options: Options) {
     }
   }, [desktop, canvases, layers, selection, mediaUrls, viewport, enabled])
 
-  return (ids: string[]): PngDrag | undefined => {
+  return (ids: string[]): FileDrag | undefined => {
     if (!enabled || !desktop || !ids.length) return
     const current = prepared.current
     const job = current && current.key === dragKey(ids) ? current : prepareJob(desktop, options, ids)

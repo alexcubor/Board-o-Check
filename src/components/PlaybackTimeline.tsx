@@ -1,8 +1,10 @@
 import { useRef, type CSSProperties, type MouseEvent, type PointerEvent } from 'react'
+import { Waveform } from './Waveform'
 import { strings } from '../i18n'
 import type { CacheRange } from '../videoFrames'
 
 type Props = {
+  wave?: string
   time: number
   duration: number
   extent?: number
@@ -40,7 +42,7 @@ export function PlaybackReadout(props: Readout) {
   </span>
 }
 
-export function PlaybackTimeline({ time, duration, extent = duration, snapPoints, frame, frameCount, cached, frameError, onStep, onSeek, onScrubStart, onScrubEnd, hideReadout, onMenu }: Props) {
+export function PlaybackTimeline({ wave, time, duration, extent = duration, snapPoints, frame, frameCount, cached, frameError, onStep, onSeek, onScrubStart, onScrubEnd, hideReadout, onMenu }: Props) {
   const drag = useRef<number | null>(null)
   function finish(event: PointerEvent<HTMLInputElement>) {
     if (drag.current !== event.pointerId) return
@@ -85,6 +87,7 @@ export function PlaybackTimeline({ time, duration, extent = duration, snapPoints
           '--playback-progress': `${duration ? shown / extent * 100 : 0}%`,
           '--playback-cache': stops.length ? `linear-gradient(to right, ${stops.join(', ')})` : undefined,
         } as CSSProperties}>
+        {wave && <Waveform url={wave} />}
         <input
           className={`playback-timeline${stops.length ? ' has-cache' : ''}`}
           type="range"
@@ -111,14 +114,14 @@ export function PlaybackTimeline({ time, duration, extent = duration, snapPoints
             event.currentTarget.setPointerCapture(event.pointerId)
             drag.current = event.pointerId
             onScrubStart?.()
-            if (snapPoints) {
+            if (snapPoints || wave) {
               event.preventDefault()
               event.currentTarget.focus({ preventScroll: true })
               scrub(event)
             }
           }}
           onPointerMove={(event) => {
-            if (snapPoints && drag.current === event.pointerId) scrub(event)
+            if ((snapPoints || wave) && drag.current === event.pointerId) scrub(event)
           }}
           onPointerUp={finish}
           onPointerCancel={finish}

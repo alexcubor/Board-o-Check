@@ -4,7 +4,8 @@ import { createPortal } from 'react-dom'
 import { strings } from '../i18n'
 import { ContextMenu } from './ContextMenu'
 import { TrimTrack } from './TrimTimeline'
-import type { Bounds } from '../geometry'
+import { audioSize, type Bounds } from '../geometry'
+import { gain } from '../audioFade'
 import { canvasCache, type CanvasScene } from '../canvasCache'
 import { PlaybackTimeline } from './PlaybackTimeline'
 import { CanvasTimeline, type TimelineRow } from './CanvasTimeline'
@@ -13,8 +14,8 @@ import { StartButton, VideoPlaybackButton } from './VideoPlaybackButton'
 import { clearFrame, clipEnd, clipOffset, clipRange, exposure, frameIndex, inRange, readFrames, seekFrame, syncMute, type CacheRange, type VideoFrames } from '../videoFrames'
 
 type PlaybackRun = {
-  videos: HTMLVideoElement[]
-  leader?: HTMLVideoElement
+  videos: HTMLMediaElement[]
+  leader?: HTMLMediaElement
   end: number
   clock?: { time: number; at: number }
   frame?: number
@@ -25,7 +26,7 @@ function runTime(run: PlaybackRun) {
     : run.leader ? run.leader.currentTime - clipOffset(run.leader) : undefined
 }
 
-function seek(video: HTMLVideoElement, time: number, tolerance = 0.01, offset = clipOffset(video)) {
+function seek(video: HTMLMediaElement, time: number, tolerance = 0.01, offset = clipOffset(video)) {
   const stamp = Math.max(0, time + offset)
   const target = Number.isFinite(video.duration) ? Math.min(stamp, video.duration) : stamp
   if (Math.abs(video.currentTime - target) > tolerance && !video.error) video.currentTime = target
@@ -36,13 +37,18 @@ function pauseRun(run: PlaybackRun) {
   for (const video of run.videos) video.pause()
 }
 
-function showVideos(videos: HTMLVideoElement[], time: number, draft?: { id: string; range: TrimRange }) {
+function showMedia(videos: HTMLMediaElement[], time: number, draft?: { id: string; range: TrimRange }) {
   for (const video of videos) {
     const layer = video.parentElement
     const range = draft && draft.id === layer?.dataset.layerId ? draft.range : clipRange(video)
     const active = inRange(range, time)
     video.toggleAttribute('data-outside-trim', !active)
     syncMute(video)
+    if (video instanceof HTMLAudioElement) {
+      const fade = video.dataset
+      const volume = gain(time, range?.[0] ?? 0, range?.[1] ?? clipEnd(video), [Number(fade.fadeIn ?? 0), Number(fade.fadeOut ?? 0)])
+      if (volume !== video.volume) video.volume = volume
+    }
   }
 }
 
@@ -75,7 +81,7 @@ type Props = {
   effect?: import('../types').RetouchEffect
   box: { left: number; top: number; width: number; height: number }
   mediaKey: string
-  clips: { id: string; name: string; hidden?: boolean; range?: TrimRange; offset?: number }[]
+  clips: { id: string; name: string; src?: string; audio?: boolean; hidden?: boolean; range?: TrimRange; offset?: number }[]
   onActivate: (id: string) => void
   onTrim: (id: string, range: TrimRange | undefined, offset: number, changes?: KeyMove[]) => void
   area: TransportArea
@@ -102,6 +108,8 @@ type Props = {
 
 export function VideoTransport({ ownerId, standalone = false, effect, box, mediaKey, clips, onActivate, onTrim, area, selected, shortcut, scene, mediaUrls, previewEnabled, warm, editor, onFrame, onPlayback }: Props) {
   const controls = useRef<HTMLDivElement>(null)
+  const audio = standalone && clips[0]?.audio ? clips[0].src : undefined
+  const audioOnly = clips.every(clip => clip.audio)
   const current = useRef<PlaybackRun | null>(null)
   const playhead = useRef(0)
   const [scrub, setScrub] = useState<{ resume: boolean } | null>(null)
@@ -112,7 +120,14 @@ export function VideoTransport({ ownerId, standalone = false, effect, box, media
   const closeMenu = useCallback(() => setMenu(null), [])
   const [playing, setPlaying] = useState(false)
   const [lengths, setLengths] = useState<Record<string, number>>({})
-  const duration = Math.max(0, ...clips.map(({ id, range, offset }) => Math.min((lengths[id] ?? 0) - (offset ?? 0), range?.[1] ?? Infinity)))
+  let videoEnd = 0
+  let audioEnd = 0
+  for (const { id, range, offset, audio, hidden } of clips) {
+    const end = Math.min((lengths[id] ?? 0) - (offset ?? 0), range?.[1] ?? Infinity)
+    if (!audio) videoEnd = Math.max(videoEnd, end)
+    else if (!hidden) audioEnd = Math.max(audioEnd, end)
+  }
+  const duration = Math.max(videoEnd, audioEnd)
   const cutKey = JSON.stringify(clips.flatMap(({ id, range, offset }) => range ? [[id, range, offset]] : []))
   const [time, setTime] = useState(0)
   const [frames, setFrames] = useState<VideoFrames[]>([])
@@ -144,19 +159,19 @@ export function VideoTransport({ ownerId, standalone = false, effect, box, media
   const frameRequest = useRef<Promise<VideoFrames[]> | null>(null)
   const frameSteps = useRef<(-1 | 1)[]>([])
 
-  const getVideos = useCallback(() => {
+  const getMedia = useCallback(() => {
     const root = controls.current?.closest('.viewport')
     const id = CSS.escape(ownerId)
     const selector = standalone
-      ? `[data-layer-id="${id}"] > video.layer-media`
-      : `.frame-anchor[data-id="${id}"] .frame-content video.layer-media`
-    return Array.from(root?.querySelectorAll<HTMLVideoElement>(selector) ?? [])
+      ? `[data-layer-id="${id}"]`
+      : `.frame-anchor[data-id="${id}"] .frame-content [data-layer-id]`
+    return Array.from(root?.querySelectorAll<HTMLMediaElement>(`${selector} > video.layer-media, ${selector} > audio`) ?? [])
       .filter((video) => !video.error)
   }, [ownerId, standalone])
 
   const loadFrames = useCallback(() => {
     if (frameRequest.current) return frameRequest.current
-    const videos = getVideos()
+    const videos = getMedia().filter((media): media is HTMLVideoElement => media instanceof HTMLVideoElement)
     if (!videos.length) return null
     setFrameError(false)
     setIndexing(true)
@@ -178,10 +193,10 @@ export function VideoTransport({ ownerId, standalone = false, effect, box, media
       console.warn('Could not read video frames', error)
     })
     return request
-  }, [getVideos])
+  }, [getMedia])
 
   useLayoutEffect(() => {
-    const videos = getVideos()
+    const videos = getMedia()
     const updateDuration = () => setLengths(Object.fromEntries(videos.flatMap((video) => {
       const id = video.parentElement?.dataset.layerId
       return id && Number.isFinite(video.duration) ? [[id, video.duration]] : []
@@ -214,7 +229,11 @@ export function VideoTransport({ ownerId, standalone = false, effect, box, media
       pendingPlay.current = null
       window.clearTimeout(nativeSeek.current)
     }
-  }, [mediaKey, getVideos, standalone])
+  }, [mediaKey, getMedia, standalone])
+
+  useLayoutEffect(() => {
+    showMedia(getMedia(), playhead.current, trimRef.current ?? undefined)
+  }, [clips, getMedia])
 
   useEffect(() => {
     if (warm && duration) loadFrames()
@@ -226,9 +245,9 @@ export function VideoTransport({ ownerId, standalone = false, effect, box, media
 
   const editorOpen = Boolean(editor)
   useEffect(() => {
-    if (!editorOpen && !standalone && trimRef.current) endTrim(false)
-  }, [editorOpen, standalone])
-  const usePixels = !trim && previewEnabled && (warm || playing || preparing || reviewing)
+    if (!editorOpen && !compactTrim && trimRef.current) endTrim(false)
+  }, [editorOpen, compactTrim])
+  const usePixels = !audioOnly && !trim && previewEnabled && (warm || playing || preparing || reviewing)
   useLayoutEffect(() => {
     setCached([])
     if (!times.length) return
@@ -283,7 +302,7 @@ export function VideoTransport({ ownerId, standalone = false, effect, box, media
     playhead.current = Math.min(run.end, runTime(run) ?? playhead.current)
     const stamp = Math.min(playhead.current, run.end - 0.00001)
     for (const video of run.videos) seek(video, stamp)
-    showVideos(run.videos, stamp)
+    showMedia(run.videos, stamp)
     setTime(playhead.current)
     visible.current?.request(playhead.current)
     setPlaying(false)
@@ -292,7 +311,7 @@ export function VideoTransport({ ownerId, standalone = false, effect, box, media
   const start = useCallback((restartAtEnd: boolean) => {
     window.clearTimeout(nativeSeek.current)
     frameSteps.current = []
-    const videos = getVideos()
+    const videos = getMedia().filter(media => !(media instanceof HTMLAudioElement && media.parentElement?.hidden))
     if (!videos.length) return
 
     const end = Math.max(0, ...videos.map(clipEnd).filter(Number.isFinite))
@@ -303,7 +322,7 @@ export function VideoTransport({ ownerId, standalone = false, effect, box, media
     const delayed = playable.filter((video) => playhead.current + clipOffset(video) < 0)
     const ready = playable.filter((video) => !delayed.includes(video))
     const run: PlaybackRun = { videos, end, clock: delayed.length ? { time: playhead.current, at: performance.now() } : undefined }
-    showVideos(videos, playhead.current)
+    showMedia(videos, playhead.current)
     current.current = run
     setPlaying(true)
     setTime(playhead.current)
@@ -314,7 +333,7 @@ export function VideoTransport({ ownerId, standalone = false, effect, box, media
     void Promise.allSettled(ready.map((video) => video.play())).then((results) => {
       if (current.current !== run) return
       const started = ready.filter((_, index) => results[index].status === 'fulfilled')
-      const leader = started.reduce<HTMLVideoElement | undefined>((longest, video) =>
+      const leader = started.reduce<HTMLMediaElement | undefined>((longest, video) =>
         !longest || clipEnd(video) > clipEnd(longest) ? video : longest, undefined)
       if (!leader && !run.clock) {
         finish(run)
@@ -340,7 +359,7 @@ export function VideoTransport({ ownerId, standalone = false, effect, box, media
             else if (!current.current) video.pause()
           }, (error) => console.warn('Could not play delayed video', error))
         }
-        showVideos(videos, now)
+        showMedia(videos, now)
         for (const video of started) {
           if ((!run.clock && video === leader) || video.seeking) continue
           // Let short clips hold their last frame as the canvas timeline continues.
@@ -357,7 +376,7 @@ export function VideoTransport({ ownerId, standalone = false, effect, box, media
       }
       sync()
     })
-  }, [getVideos])
+  }, [getMedia])
 
   useEffect(() => {
     const job = pendingPlay.current
@@ -383,7 +402,9 @@ export function VideoTransport({ ownerId, standalone = false, effect, box, media
   function showFrame(clips: VideoFrames[], times: number[], index: number) {
     const stamp = times[Math.max(0, index)]
     playhead.current = stamp
-    showVideos(clips.map(({ video }) => video), stamp)
+    const media = getMedia()
+    showMedia(media, stamp)
+    for (const element of media) if (element instanceof HTMLAudioElement) seek(element, stamp, 0)
     window.clearTimeout(nativeSeek.current)
     const cache = visible.current
     if (cache) {
@@ -405,21 +426,21 @@ export function VideoTransport({ ownerId, standalone = false, effect, box, media
     window.clearTimeout(nativeSeek.current)
     pendingPlay.current = null
     setPreparing(false)
-    if (scene || standalone) {
+    if (!audioOnly && (scene || standalone)) {
       reviewCanvas()
       loadFrames()
     }
     frameSteps.current = []
     const run = current.current
     if (run) finish(run)
-    if (snap && !run && times.length) {
+    if (snap && !run && time < videoEnd && times.length) {
       showFrame(frames, times, frameIndex(times, time))
       return
     }
     playhead.current = time
-    const videos = getVideos()
+    const videos = getMedia()
     const stamp = Math.min(time, Math.max(0, duration - 0.00001))
-    showVideos(videos, stamp)
+    showMedia(videos, stamp)
     for (const video of videos) {
       clearFrame(video)
       seek(video, stamp, 0)
@@ -438,6 +459,11 @@ export function VideoTransport({ ownerId, standalone = false, effect, box, media
   }
 
   function stepFrame(direction: -1 | 1) {
+    const atLastFrame = times.length && playhead.current >= times.at(-1)!
+    if (audioOnly || (audioEnd > videoEnd && (playhead.current >= videoEnd || (direction > 0 && atLastFrame)))) {
+      seekTo(Math.max(0, Math.min(duration, playhead.current + direction)))
+      return
+    }
     pendingPlay.current = null
     setPreparing(false)
     if (scene || standalone) reviewCanvas()
@@ -482,8 +508,8 @@ export function VideoTransport({ ownerId, standalone = false, effect, box, media
     const run = current.current
     if (run) {
       finish(run)
-      if (times.length) showFrame(frames, times, frameIndex(times, playhead.current))
-    } else if ((scene || standalone) && previewEnabled && duration) {
+      if (playhead.current < videoEnd && times.length) showFrame(frames, times, frameIndex(times, playhead.current))
+    } else if (!audioOnly && (scene || standalone) && previewEnabled && duration) {
       if (playhead.current >= duration - 0.01) playhead.current = 0
       reviewCanvas()
       pendingPlay.current = {}
@@ -571,8 +597,8 @@ export function VideoTransport({ ownerId, standalone = false, effect, box, media
   function previewTrim(draft: TrimEdit, stamp: number) {
     trimRef.current = draft
     setTrim(draft)
-    const videos = getVideos()
-    showVideos(videos, stamp, draft)
+    const videos = getMedia()
+    showMedia(videos, stamp, draft)
     for (const video of videos) {
       clearFrame(video)
       seek(video, stamp, 0, video.parentElement?.dataset.layerId === draft.id ? draft.offset : clipOffset(video))
@@ -606,12 +632,12 @@ export function VideoTransport({ ownerId, standalone = false, effect, box, media
     if (current.current) finish(current.current)
     const stamp = Math.min(playhead.current, duration)
     const sample = Math.min(stamp, Math.max(0, duration - 0.00001))
-    const videos = getVideos()
-    showVideos(videos, sample)
+    const videos = getMedia()
+    showMedia(videos, sample)
     for (const video of videos) seek(video, sample, 0)
     playhead.current = stamp
     setTime(stamp)
-  }, [cutKey, duration, getVideos, mediaKey, trim?.id])
+  }, [cutKey, duration, getMedia, mediaKey, trim?.id])
 
   const ranges = Object.fromEntries(clips.flatMap(({ id, range }) => range ? [[id, range]] : []))
   const offsets = Object.fromEntries(clips.flatMap(({ id, offset }) => offset ? [[id, offset]] : []))
@@ -624,19 +650,22 @@ export function VideoTransport({ ownerId, standalone = false, effect, box, media
     const duration = lengths[id] - Math.min(0, offset)
     return (frameTimes[id] ?? []).map((time) => time - offset).filter((time) => time >= 0 && time <= duration)
   }
-  const frame = !playing && times.length ? Math.max(1, frameIndex(times, time) + 1) : undefined
+  const frame = !playing && time < videoEnd && times.length ? Math.max(1, frameIndex(times, time) + 1) : undefined
   const { left } = box
-  const top = box.top + box.height + 6
-  const width = Math.min(360, Math.max(104, box.width))
-  const bottom = top + 22
+  const top = audio ? box.top : box.top + box.height + 6
+  const width = audio ? box.width : Math.min(360, Math.max(104, box.width))
+  const bottom = top + (audio ? box.height : 22)
   const right = left + width
   const overlaps = area.obstacles?.some((box) => left < box.x + box.width && right > box.x &&
     top < box.y + box.height && bottom > box.y)
   const measured = area.width > 0 && area.height > 0
   const ownerOutside = measured && (left >= area.width || left + box.width <= 0 || box.top >= area.height || box.top + box.height <= 0)
   const outside = measured && (left < 0 || top < 0 || right > area.width || bottom > area.height)
-  const docked = standalone && (selected || Boolean(compactTrim)) && !ownerOutside && (outside || overlaps)
-  const style = docked ? undefined : { left, top, '--transport-width': `${width}px` }
+  const docked = !audio && standalone && (selected || Boolean(compactTrim)) && !ownerOutside && (outside || overlaps)
+  const style = docked ? undefined : audio ? {
+    left, top, height: audioSize.height, '--transport-width': `${audioSize.width}px`,
+    transformOrigin: 'top left', transform: `scale(${width / audioSize.width})`,
+  } : { left, top, '--transport-width': `${width}px` }
 
   const buttons = <>
     <StartButton disabled={!duration} onClick={() => { onActivate(ownerId); seekTo(0) }} />
@@ -644,18 +673,19 @@ export function VideoTransport({ ownerId, standalone = false, effect, box, media
       onClick={togglePlayback} />
   </>
   const playback = {
-    time, duration, frame, frameCount: times.length || undefined, cached, frameError,
+    time, duration, wave: audio, frame, frameCount: times.length || undefined, cached, frameError,
     onStep: (direction: -1 | 1) => { onActivate(ownerId); stepFrame(direction) },
     onSeek: (time: number, exact = false) => { onActivate(ownerId); seekTo(time, !exact) },
     onScrubStart: startScrub, onScrubEnd: endScrub,
   }
   return <>
-    <div className={`playback-transport ${standalone ? 'standalone-transport' : 'canvas-transport'}${docked ? ' is-docked' : ''}`}
+    <div className={`playback-transport${audio ? ' audio-transport' : ''} ${standalone ? 'standalone-transport' : 'canvas-transport'}${docked ? ' is-docked' : ''}`}
       ref={controls}
       data-owner-id={ownerId}
+      inert={Boolean(audio && !selected)}
       data-playhead={time}
       data-exposure={exposure(times, time)}
-      hidden={editorOpen || (standalone && (ownerOutside || (outside && !docked)))}
+      hidden={(!audio && editorOpen) || (standalone && (ownerOutside || (!audio && outside && !docked)))}
       data-playing={(playing || preparing) || undefined}
       data-editing={(menu || compactTrim) ? '' : undefined}
       aria-busy={indexing || preparing}
@@ -667,18 +697,18 @@ export function VideoTransport({ ownerId, standalone = false, effect, box, media
         endTrim(false)
         setCompactTrim(undefined)
       }}>
-      {!editor && <>
+      {(!editor || audio) && <>
         {buttons}
         {compactTrim && lengths[compactTrim] ? <TrimTrack duration={lengths[compactTrim]}
           range={ranges[compactTrim] ?? [0, lengths[compactTrim]]} frames={trimFrames(compactTrim)} offset={offsets[compactTrim]}
           onStart={() => startTrim(compactTrim)} onChange={(range, edge, commit) => editTrim(compactTrim, range, edge, commit)}
-          onEnd={endTrim} /> : <PlaybackTimeline {...playback} onMenu={standalone ? (event) => {
+          onEnd={endTrim} /> : <PlaybackTimeline {...playback} onMenu={standalone && !audio ? (event) => {
           event.preventDefault()
           event.stopPropagation()
           if (duration > 0 && clips.length) setMenu({ x: event.clientX, y: event.clientY })
         } : undefined} />}
       </>}
-      {menu && createPortal(<ContextMenu {...menu} onClose={closeMenu} items={clips.map(({ id, name }) => ({
+      {menu && createPortal(<ContextMenu {...menu} onClose={closeMenu} items={clips.filter(clip => !clip.audio).map(({ id, name }) => ({
         id, label: clips.length === 1 ? strings.videoTrim : strings.videoTrim + ' · ' + name, action: () => { closeMenu(); setCompactTrim(id); loadFrames() },
       }))} />, document.body)}
     </div>

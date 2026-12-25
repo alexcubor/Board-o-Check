@@ -3,6 +3,7 @@ import type { EraseStroke } from './eraser'
 export type CanvasVariant = { id: string; name: string }
 
 export type TrimRange = [start: number, end: number]
+export type Fade = [rise: number, fall: number]
 
 export type MediaCrop = { x: number; y: number; width: number; height: number }
 
@@ -152,12 +153,13 @@ export type LayerItem = {
   projectFile?: boolean
   mediaId?: string
   canvasId: string | null
-  kind: 'image' | 'video' | 'vector' | 'text'
+  kind: 'image' | 'video' | 'audio' | 'vector' | 'text'
   text?: TextBlock
   vector?: VectorPath
   videoRange?: TrimRange
   videoOffset?: number
   videoMuted?: boolean
+  audioFade?: Fade
   retouch?: RetouchEffect
   mediaFit?: 'contain' | 'cover'
   mediaCrop?: MediaCrop

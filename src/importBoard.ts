@@ -1,6 +1,6 @@
 import { frameCrop, placeImages } from './geometry'
 import { strings } from './i18n'
-import { isMediaFile, isVideoFile, mediaLabel, probeImage, probeVideo, type RasterSize } from './media'
+import { isAudioFile, probeAudio, isMediaFile, isVideoFile, mediaLabel, probeImage, probeVideo, type RasterSize } from './media'
 import { readSvg } from './svg'
 import type { BoardDocument, LayerItem } from './types'
 
@@ -14,6 +14,13 @@ export async function importBoard(files: File[]) {
     const name = mediaLabel(file.name, file.name)
     const video = isVideoFile(file)
     try {
+      if (isAudioFile(file)) {
+        const size = await probeAudio(file)
+        const id = crypto.randomUUID()
+        layers.push({ id, name, canvasId: null, kind: 'audio', ...size, x: 0, y: 0, blendMode: 'normal' })
+        media.set(id, file)
+        continue
+      }
       const svg = file.type === 'image/svg+xml' || /\.svg$/i.test(file.name)
         ? readSvg(await file.text()) : undefined
       if (svg) {
@@ -34,10 +41,15 @@ export async function importBoard(files: File[]) {
       failed.push(file.name)
     }
   }
-  if (!frames.length && files.length) throw new Error(strings.mediaRequired)
+  if (!layers.length && files.length) throw new Error(strings.mediaRequired)
   const area = frames.reduce((sum, frame) => sum + frame.width * frame.height, 0)
   const limit = frames.reduce((width, frame) => Math.max(width, frame.width), Math.sqrt(area * 1.6))
   const boxes = placeImages(frames, 0, 0, undefined, limit)
+  const audio = layers.filter(layer => layer.kind === 'audio')
+  const top = Math.max(0, ...boxes.map(box => box.y + box.height))
+  audio.forEach((layer, index) => {
+    layer.y = (frames.length ? top + 24 : 0) + index * (layer.height + 16)
+  })
   const doc: BoardDocument = { canvases: frames.map((frame, index) => ({ ...frame, ...boxes[index] })), layers }
   return { doc, media, failed }
 }

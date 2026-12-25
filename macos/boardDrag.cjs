@@ -6,9 +6,17 @@ const { join } = require('node:path')
 const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
 const retention = 24 * 60 * 60 * 1000
 
-function fileName(name, used) {
+function format(data) {
+  const bytes = Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+  if (bytes.subarray(0, png.length).equals(png)) return '.png'
+  if (bytes.length >= 16 && bytes.toString('ascii', 4, 8) === 'ftyp' &&
+    bytes.readUInt32BE(0) >= 16 && bytes.readUInt32BE(0) <= bytes.length) return '.mp4'
+  throw new Error('Expected PNG or MP4 files')
+}
+
+function fileName(name, used, extension) {
   const clean = name.replace(/[<>:"/\\|?*\p{Cc}]/gu, '_').trim().replace(/[. ]+$/, '')
-    .replace(/\.png$/i, '').trim().replace(/^[. ]+|[. ]+$/g, '')
+    .replace(/\.(png|mp4)$/i, '').trim().replace(/^[. ]+|[. ]+$/g, '')
   let base = ''
   let bytes = 0
   for (const char of clean) {
@@ -16,9 +24,9 @@ function fileName(name, used) {
     if (bytes > 220) break
     base += char
   }
-  base = base.trimEnd() || 'PNG'
-  let file = base + '.png'
-  for (let index = 2; used.has(file.normalize('NFC').toLowerCase()); index++) file = `${base} (${index}).png`
+  base = base.trimEnd() || 'Board'
+  let file = base + extension
+  for (let index = 2; used.has(file.normalize('NFC').toLowerCase()); index++) file = `${base} (${index})${extension}`
   used.add(file.normalize('NFC').toLowerCase())
   return file
 }
@@ -32,9 +40,9 @@ async function clearOld(root) {
 }
 
 function registerBoardDrag(origin, currentWindow) {
-  const root = join(app.getPath('temp'), 'board-png-drags')
+  const root = join(app.getPath('temp'), 'board-file-drags')
   const ready = mkdir(root, { recursive: true, mode: 0o700 })
-  void ready.then(() => clearOld(root)).catch((error) => console.warn('Could not clean PNG drag files', error))
+  void ready.then(() => clearOld(root)).catch((error) => console.warn('Could not clean drag files', error))
   const jobs = new Map()
 
   function authorized(event) {
@@ -78,12 +86,11 @@ function registerBoardDrag(origin, currentWindow) {
     check()
   })
 
-  ipcMain.handle('board-drag:prepare', async (event, images) => {
+  ipcMain.handle('board-drag:prepare', async (event, entries) => {
     if (!authorized(event)) throw new Error('Untrusted drag request')
-    if (!Array.isArray(images) || !images.length || images.some((entry) =>
-      !entry || typeof entry.name !== 'string' || !(entry.data instanceof Uint8Array) ||
-      !Buffer.from(entry.data.buffer, entry.data.byteOffset, entry.data.byteLength).subarray(0, png.length).equals(png))) {
-      throw new Error('Expected PNG files')
+    if (!Array.isArray(entries) || !entries.length || entries.some((entry) =>
+      !entry || typeof entry.name !== 'string' || !(entry.data instanceof Uint8Array))) {
+      throw new Error('Invalid drag files')
     }
 
     await ready
@@ -91,8 +98,8 @@ function registerBoardDrag(origin, currentWindow) {
     try {
       const used = new Set()
       const files = []
-      for (const { name, data } of images) {
-        const path = join(folder, fileName(name, used))
+      for (const { name, data } of entries) {
+        const path = join(folder, fileName(name, used, format(data)))
         await writeFile(path, data, { flag: 'wx', mode: 0o600 })
         files.push(path)
       }
@@ -122,7 +129,7 @@ function registerBoardDrag(origin, currentWindow) {
     if (!job || job.owner !== event.sender.id) return
     jobs.delete(id)
     if (!job.started) void rm(job.folder, { recursive: true, force: true }).catch((error) =>
-      console.warn('Could not release PNG drag files', error))
+      console.warn('Could not release drag files', error))
   })
 }
 

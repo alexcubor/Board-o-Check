@@ -39,6 +39,15 @@ export function freeBoardPosition(box: Bounds, occupied: Bounds[], gap: number) 
   return x - box.x <= y - box.y ? { x, y: box.y } : { x: box.x, y }
 }
 
+export const audioSize = { width: 360, height: 48 }
+
+export function audioBounds(item: Bounds, zoom: number) {
+  const scale = Math.min(4, 1 / zoom)
+  const width = audioSize.width * scale
+  const height = audioSize.height * scale
+  return { x: item.x + (item.width - width) / 2, y: item.y + (item.height - height) / 2, width, height }
+}
+
 export function layerScreenBox({ x, y, width, height }: Bounds, zoom: number) {
   return { left: x * zoom, top: y * zoom, width: width * zoom, height: height * zoom }
 }
@@ -222,6 +231,13 @@ export function placeImages(
       height: Math.max(1, Math.round((box.y + box.height) * scale) - top),
     }
   })
+}
+
+export function canvasAtPoint(canvases: CanvasItem[], x: number, y: number, preferredId: string | null) {
+  const contains = (canvas: CanvasItem) =>
+    !canvas.locked && x >= canvas.x && y >= canvas.y && x <= canvas.x + canvas.width && y <= canvas.y + canvas.height
+  const preferred = canvases.find((canvas) => canvas.id === preferredId)
+  return preferred && contains(preferred) ? preferred : canvases.slice().reverse().find(contains)
 }
 
 /** World point under a viewport-local pixel. */

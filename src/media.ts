@@ -1,11 +1,12 @@
 import { strings } from './i18n'
 import type { BoardDocument, LayerItem } from './types'
-import { frameCrop, fitLayerContent, layerUsesCoverFit, uncroppedMediaBox, type Bounds } from './geometry'
+import { audioSize, frameCrop, fitLayerContent, layerUsesCoverFit, uncroppedMediaBox, type Bounds } from './geometry'
 const DB_NAME = 'board'
 const DB_VERSION = 1
 const STORE = 'videos'
 
 const VIDEO_EXT = /\.(mp4|m4v|webm|ogg|ogv|mov|mkv|avi|mpeg|mpg|3gp)$/i
+const AUDIO_EXT = /\.(mp3|wav|m4a|aac|flac|opus|oga|aif|aiff)$/i
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i
 
 export function layerAssetIds(layer: LayerItem) {
@@ -14,8 +15,12 @@ export function layerAssetIds(layer: LayerItem) {
   return [...new Set(ids.filter((id) => id !== undefined))]
 }
 
+export function isAudioFile(file: Pick<File, 'type' | 'name'>) {
+  return file.type.startsWith('audio/') || AUDIO_EXT.test(file.name)
+}
+
 export function isVideoFile(file: Pick<File, 'type' | 'name'>) {
-  return file.type.startsWith('video/') || VIDEO_EXT.test(file.name)
+  return !isAudioFile(file) && (file.type.startsWith('video/') || VIDEO_EXT.test(file.name))
 }
 
 export function isImageFile(file: Pick<File, 'type' | 'name'>) {
@@ -23,7 +28,7 @@ export function isImageFile(file: Pick<File, 'type' | 'name'>) {
 }
 
 export function isMediaFile(file: Pick<File, 'type' | 'name'>) {
-  return isVideoFile(file) || isImageFile(file)
+  return isAudioFile(file) || isVideoFile(file) || isImageFile(file)
 }
 
 export function hasTransferFiles(transfer: DataTransfer) {
@@ -42,6 +47,23 @@ export function transferFiles(transfer: DataTransfer) {
 export function mediaLabel(fileName: string, fallback: string) {
   const stripped = fileName.replace(/\.[^.]+$/, '').trim()
   return stripped || fileName || fallback
+}
+
+export async function probeAudio(file: Blob) {
+  const url = URL.createObjectURL(file)
+  const audio = new Audio()
+  try {
+    await new Promise<void>((resolve, reject) => {
+      audio.onloadedmetadata = () => resolve()
+      audio.onerror = () => reject(new Error(strings.mediaRequired))
+      audio.preload = 'metadata'
+      audio.src = url
+    })
+    if (!Number.isFinite(audio.duration) || audio.duration <= 0) throw new Error(strings.mediaRequired)
+    return audioSize
+  } finally {
+    URL.revokeObjectURL(url)
+  }
 }
 
 export function probeVideo(file: Blob, strict = false): Promise<{ width: number; height: number }> {

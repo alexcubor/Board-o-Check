@@ -31,7 +31,7 @@ export async function makeRenderer(
   const content = padding ? surface(width + 2 * padding, height + 2 * padding) : output
   const source = { mediaUrls, viewport: null }
   for (const layer of layers) {
-    if (layer.hidden) continue
+    if (layer.hidden || layer.kind === 'audio') continue
     signal.throwIfAborted()
     const mask = layer.maskDisabled ? undefined : await loadPixelMask(layer, source)
     if (layer.kind !== 'video') {

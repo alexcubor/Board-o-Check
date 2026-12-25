@@ -143,7 +143,7 @@ export async function renderPng(item: CanvasItem | LayerItem, doc: BoardDocument
       `.frame-anchor[data-id="${owner}"] .frame-preview[data-frame-time]`,
     )?.dataset.frameTime ?? transport?.dataset.playhead
     for (const layer of doc.layers) {
-      if (layer.canvasId !== item.id || layer.hidden || !inRange(layer.videoRange, Number(shown ?? 0))) continue
+      if (layer.kind === 'audio' || layer.canvasId !== item.id || layer.hidden || !inRange(layer.videoRange, Number(shown ?? 0))) continue
       if (layer.tracking && shown !== undefined) {
         const media = await loadMedia(layer, source)
         const mask = layer.maskDisabled ? undefined : await loadPixelMask(layer, source)

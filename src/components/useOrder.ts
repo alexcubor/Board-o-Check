@@ -1,17 +1,18 @@
-import { useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from 'react'
+import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { clamp } from '../geometry'
 
 type Panel = RefObject<HTMLDivElement | null>
 
 export function useOrder<T extends { id: string }>(list: Panel, rows: T[], ids: Set<string>,
-  onOrder: (rows: T[]) => void, onSelect: (ids: string[]) => void, onHover?: () => void, viewport?: Panel) {
+  onOrder: (rows: T[]) => void, onSelect: (ids: string[]) => void, onHover?: () => void, viewport?: Panel,
+  onDrop?: (row: T, x: number, y: number) => boolean) {
   const drag = useRef<AbortController | null>(null)
   const moved = useRef(false)
   const [preview, setPreview] = useState<{ moving: Set<string>; shifts: Map<string, number> }>()
   useLayoutEffect(() => () => drag.current?.abort(), [])
 
-  function start(event: PointerEvent<HTMLButtonElement>, id: string) {
+  function start(event: ReactPointerEvent<HTMLButtonElement>, id: string) {
     if (event.button !== 0 || drag.current) return
     moved.current = false
     const panel = list.current!
@@ -92,16 +93,17 @@ export function useOrder<T extends { id: string }>(list: Panel, rows: T[], ids: 
       frame = requestAnimationFrame(autoScroll)
     }
 
-    function finish(commit: boolean) {
+    function finish(up?: PointerEvent) {
       controller.abort()
       drag.current = null
-      if (!commit || !moved.current) {
+      if (!up || !moved.current) {
         setPreview(undefined)
         return
       }
       flushSync(() => {
-        onOrder(order)
         setPreview(undefined)
+        if (onDrop?.(block.find(row => row.id === id)!, up.clientX, up.clientY)) return
+        onOrder(order)
         if (!ids.has(id)) onSelect([id])
       })
     }
@@ -122,14 +124,14 @@ export function useOrder<T extends { id: string }>(list: Panel, rows: T[], ids: 
       update()
     }, { signal })
     window.addEventListener('pointerup', (up) => {
-      if (up.pointerId === pointer) finish(true)
+      if (up.pointerId === pointer) finish(up)
     }, { signal })
-    window.addEventListener('pointercancel', () => finish(false), { signal })
-    window.addEventListener('blur', () => finish(false), { signal })
+    window.addEventListener('pointercancel', () => finish(), { signal })
+    window.addEventListener('blur', () => finish(), { signal })
     window.addEventListener('keydown', (key) => {
       if (key.key !== 'Escape') return
       key.stopPropagation()
-      finish(false)
+      finish()
     }, { signal, capture: true })
   }
 

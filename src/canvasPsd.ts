@@ -26,11 +26,12 @@ export async function psdHash(buffer: ArrayBuffer) {
 }
 
 export function psdLayerAssets(layer: LayerItem) {
+  if (layer.kind === 'audio') return []
   return layerAssetIds(layer).filter((id) => layer.kind !== 'video' || id !== (layer.mediaId ?? layer.id))
 }
 
 export function psdSignature(canvas: CanvasItem, layers: LayerItem[]) {
-  return JSON.stringify([canvas.width, canvas.height, canvas.blur, canvas.radius, layers.map((layer) => ({
+  return JSON.stringify([canvas.width, canvas.height, canvas.blur, canvas.radius, layers.filter(layer => layer.kind !== 'audio').map((layer) => ({
     ...layer,
     tracking: undefined,
     variantStates: undefined,

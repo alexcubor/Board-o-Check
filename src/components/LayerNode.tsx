@@ -10,6 +10,12 @@ import { ImageEraseMask } from './ImageEraseMask'
 import { uncroppedMediaBox, type Bounds, type layerScreenBox } from '../geometry'
 import type { BlendMode, LayerItem, Radius } from '../types'
 
+export function AudioMedia({ layer, src }: { layer: LayerItem; src?: string }) {
+  return <audio src={src} preload="metadata" data-video-muted={layer.videoMuted || undefined}
+    data-trim-start={layer.videoRange?.[0]} data-trim-end={layer.videoRange?.[1]} data-video-offset={layer.videoOffset}
+    data-fade-in={layer.audioFade?.[0]} data-fade-out={layer.audioFade?.[1]} />
+}
+
 type LayerNodeProps = {
   layer: LayerItem
   effect?: LayerItem['retouch']
@@ -90,7 +96,9 @@ export function LayerNode({ layer, effect, blendMode, opacity, src, ready, box, 
       }}
       onDragStart={(event) => event.preventDefault()}
     >
-      {layer.text ? (
+      {layer.kind === 'audio' ? (
+        <AudioMedia layer={layer} src={src} />
+      ) : layer.text ? (
         <canvas ref={text} className="layer-media" style={{ ...mediaStyle, visibility: hideText ? 'hidden' : undefined }}
           aria-label={layer.text.value} />
       ) : layer.vector && paths ? (

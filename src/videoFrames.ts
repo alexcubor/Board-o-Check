@@ -6,7 +6,7 @@ export type CacheRange = [start: number, end: number]
 type FrameIndex = { url: string; frames: Promise<VideoFrames> }
 
 const indexes = new WeakMap<HTMLVideoElement, FrameIndex>()
-const poses = new WeakMap<HTMLVideoElement, number>()
+const poses = new WeakMap<HTMLMediaElement, number>()
 
 export async function openClip(url: string, signal?: AbortSignal) {
   const { ALL_FORMATS, BlobSource, Input } = await import('mediabunny')
@@ -91,12 +91,12 @@ export function seekFrame({ video, times }: VideoFrames, time: number) {
   if (Math.abs(video.currentTime - target) > 0.000001) video.currentTime = target
 }
 
-export function syncMute(video: HTMLVideoElement) {
+export function syncMute(video: HTMLMediaElement) {
   video.muted = video.hasAttribute('data-video-muted') || video.hasAttribute('data-outside-trim') ||
     Boolean(video.closest('[data-layer-id][hidden], [data-revealed], [data-canvas-hidden]'))
 }
 
-export function clearFrame(video: HTMLVideoElement) {
+export function clearFrame(video: HTMLMediaElement) {
   poses.delete(video)
 }
 
@@ -104,16 +104,16 @@ export function frameTime(video: HTMLVideoElement) {
   return Math.max(0, (video.paused ? poses.get(video) : undefined) ?? video.currentTime - clipOffset(video))
 }
 
-export function clipRange(video: HTMLVideoElement): TrimRange | undefined {
+export function clipRange(video: HTMLMediaElement): TrimRange | undefined {
   const { trimStart, trimEnd } = video.dataset
   return trimEnd === undefined ? undefined : [Number(trimStart), Number(trimEnd)]
 }
 
-export function clipOffset(video: HTMLVideoElement) {
+export function clipOffset(video: HTMLMediaElement) {
   return Number(video.dataset.videoOffset ?? 0)
 }
 
-export function clipEnd(video: HTMLVideoElement) {
+export function clipEnd(video: HTMLMediaElement) {
   return Math.min(video.duration - clipOffset(video), clipRange(video)?.[1] ?? Infinity)
 }
 

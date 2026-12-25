@@ -7,7 +7,7 @@ const { basename, dirname, extname, isAbsolute, join, relative, sep } = require(
 const SCENE = 'Board.json'
 const CANVASES = 'Холсты'
 const BOARD = 'Вне холстов'
-const sourcesExt = /\.(png|jpe?g|gif|webp|avif|bmp|svg|psd|mp4|m4v|webm|ogg|ogv|mov|mkv|avi|mpeg|mpg|3gp)$/i
+const sourcesExt = /\.(png|jpe?g|gif|webp|avif|bmp|svg|psd|mp4|m4v|webm|ogg|ogv|mov|mkv|avi|mpeg|mpg|3gp|mp3|wav|m4a|aac|flac|opus|oga|aif|aiff)$/i
 const media = /\.[a-z0-9]{1,8}$/i
 
 class FolderError extends Error {

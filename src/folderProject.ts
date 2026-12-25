@@ -303,7 +303,7 @@ export class FolderProject {
       if (!absent.has(assetKey(layer.canvasId, main))) return kept
     }
     for (const layer of layers) {
-      if (layer.canvasId && this.scene.svgs?.[layer.canvasId]) {
+      if (layer.kind !== 'audio' && layer.canvasId && this.scene.svgs?.[layer.canvasId]) {
         this.needsSave = true
         continue
       }
@@ -315,7 +315,7 @@ export class FolderProject {
     const reopenedCanvases = []
     const stacks = new Map<string, LayerItem[]>()
     for (const canvas of canvases) {
-      const stack = remaining.filter((layer) => layer.canvasId === canvas.id)
+      const stack = remaining.filter((layer) => layer.canvasId === canvas.id && layer.kind !== 'audio')
       const svg = this.scene.svgs?.[canvas.id]
       const entry = this.scene.psds![canvas.id]
       let buffer: ArrayBuffer
@@ -363,6 +363,7 @@ export class FolderProject {
     }
     const reopenedLayers = remaining.flatMap((layer) => {
       if (layer.canvasId === null) return [layer]
+      if (layer.kind === 'audio') return stacks.has(layer.canvasId) ? [layer] : []
       const next = stacks.get(layer.canvasId)?.shift()
       return next ? [next] : []
     })
@@ -406,7 +407,7 @@ export class FolderProject {
 
     if (codec) {
       for (const canvas of doc.canvases) {
-        const layers = doc.layers.filter((layer) => layer.canvasId === canvas.id)
+        const layers = doc.layers.filter((layer) => layer.canvasId === canvas.id && layer.kind !== 'audio')
         const signature = codec.psdSignature(canvas, layers)
         if (canvas.sourcePath) {
           const entry = this.linked.get(canvas.id)
@@ -506,7 +507,7 @@ export class FolderProject {
       }
     }
 
-    next.layers = doc.layers.filter(({ canvasId }) => !canvasId || !next.svgs?.[canvasId])
+    next.layers = doc.layers.filter(({ canvasId, kind }) => kind === 'audio' || !canvasId || !next.svgs?.[canvasId])
     const paths = new Set(next.files.map((file) => assetKey(file.canvasId, file.id)))
     const stored = {
       ...next,

@@ -191,7 +191,7 @@ export function readLayer(value: unknown): LayerItem | null {
   ) {
     return null
   }
-  const kind = item.kind === 'image' || item.kind === 'vector' || item.kind === 'text' ? item.kind : 'video'
+  const kind = item.kind === 'image' || item.kind === 'vector' || item.kind === 'text' || item.kind === 'audio' ? item.kind : 'video'
   const text = kind === 'text' ? readText(item.text) : undefined
   if (kind === 'text' && !text) return null
   const vector = kind === 'vector' ? readVector(item.vector) : undefined
@@ -200,17 +200,20 @@ export function readLayer(value: unknown): LayerItem | null {
   const mediaId = typeof item.mediaId === 'string' ? item.mediaId : undefined
   const hidden = item.hidden === true ? true : undefined
   const range = item.videoRange
-  const videoRange = kind === 'video' && Array.isArray(range) && range.length === 2 &&
+  const videoRange = (kind === 'video' || kind === 'audio') && Array.isArray(range) && range.length === 2 &&
     range.every(Number.isFinite) && range[0] >= 0 && range[1] > range[0] ? range : undefined
+  const fade = item.audioFade
+  const audioFade = kind === 'audio' && Array.isArray(fade) && fade.length === 2 &&
+    fade.every(value => Number.isFinite(value) && value >= 0) ? fade : undefined
   const offset = Number(item.videoOffset)
   const videoOffset = videoRange && Number.isFinite(offset) && offset >= -videoRange[0] ? offset || undefined : undefined
   return {
-    id, mediaId, canvasId, kind, vector, text, name, x, y, width, height, blendMode, hidden, videoRange, videoOffset,
+    id, mediaId, canvasId, kind, vector, text, name, x, y, width, height, blendMode, hidden, videoRange, videoOffset, audioFade,
     retouch: kind === 'video' ? readRetouch(item.retouch) : undefined,
     projectFile: item.projectFile === true || undefined,
     sourcePath: typeof item.sourcePath === 'string' && item.sourcePath.startsWith('/') ? item.sourcePath : undefined,
     locked: item.locked === true || undefined,
-    videoMuted: (kind === 'video' && item.videoMuted === true) || undefined, blur: readBlur(item.blur),
+    videoMuted: ((kind === 'video' || kind === 'audio') && item.videoMuted === true) || undefined, blur: readBlur(item.blur),
     radius: readRadius(item.radius),
     variantStates: canvasId === null ? undefined : readLayerVariants(item.variantStates),
     mediaFit: item.mediaFit === 'contain' || item.mediaFit === 'cover' ? item.mediaFit : undefined,

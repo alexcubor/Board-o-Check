@@ -1,11 +1,13 @@
 import type { AudioBufferSource, Input, InputAudioTrack, InputVideoTrack, WrappedAudioBuffer } from 'mediabunny'
 import { sampleOffset } from './motionKeys'
-import { makeRenderer } from './frameRenderer'
+import { fitFade, gain, samples } from './audioFade'
+import { makeRenderer, type CanvasScene } from './frameRenderer'
 import { layerUsesCoverFit, trackedBounds, type Bounds } from './geometry'
 import type { CanvasItem, LayerItem, Radius } from './types'
 import { openClip, videoTimes } from './videoFrames'
 
-type Clip = { layer: LayerItem; track: InputVideoTrack; audio: InputAudioTrack | null; duration: number; times: number[] }
+type Sound = { layer: LayerItem; audio: InputAudioTrack | null; duration: number }
+type Clip = Sound & { track: InputVideoTrack; sourceLength: number; times: number[] }
 type Entry = { layer: LayerItem; bounds: Bounds; clip?: Bounds & { radius?: Radius } }
 
 function join(a: Bounds, b: Bounds) {
@@ -45,10 +47,10 @@ function layout(layers: LayerItem[], canvases: CanvasItem[]) {
   return { box, clips, layers: entries.map(({ layer }) => ({ ...layer, x: layer.x - x, y: layer.y - y })) }
 }
 
-async function mixAudio(clips: Clip[], duration: number, output: AudioBufferSource, signal: AbortSignal) {
+async function mixAudio(clips: Sound[], duration: number, output: AudioBufferSource, signal: AbortSignal) {
   const { AudioBufferSink } = await import('mediabunny')
   const sources = clips.flatMap(({ audio, layer, duration }) => audio
-    ? [{ sink: new AudioBufferSink(audio), start: layer.videoRange?.[0] ?? 0, end: duration, offset: layer.videoOffset ?? 0 }]
+    ? [{ sink: new AudioBufferSink(audio), start: layer.videoRange?.[0] ?? 0, end: duration, offset: layer.videoOffset ?? 0, fade: layer.audioFade }]
     : [])
   const rate = 48000
   const frames = Math.ceil(duration * rate)
@@ -58,15 +60,31 @@ async function mixAudio(clips: Clip[], duration: number, output: AudioBufferSour
     const start = offset / rate
     const end = (offset + length) / rate
     const mix = new OfflineAudioContext(2, length, rate)
-    await Promise.all(sources.map(async ({ sink, start: from, end: to, offset: shift }) => {
+    await Promise.all(sources.map(async ({ sink, start: from, end: to, offset: shift, fade }) => {
       const first = Math.max(start, from), last = Math.min(end, to)
       if (first >= last) return
+      const volume = mix.createGain()
+      volume.connect(mix.destination)
+      if (fade) {
+        const [rise, fall] = fitFade(fade, to - from)
+        volume.gain.setValueAtTime(gain(first, from, to, fade), first - start)
+        const ramp = (time: number) => {
+          if (time > first && time < last) volume.gain.linearRampToValueAtTime(gain(time, from, to, fade), time - start)
+        }
+        if (rise) {
+          for (const progress of samples) ramp(from + rise * progress)
+        }
+        if (fall) {
+          for (let i = samples.length - 1; i >= 0; i--) ramp(to - fall * samples[i])
+        }
+        volume.gain.linearRampToValueAtTime(gain(last, from, to, fade), last - start)
+      }
       function add({ buffer, timestamp, duration }: WrappedAudioBuffer) {
         const a = Math.max(first, timestamp - shift), b = Math.min(last, timestamp - shift + duration)
         if (b <= a) return
         const source = mix.createBufferSource()
         source.buffer = buffer
-        source.connect(mix.destination)
+        source.connect(volume)
         source.start(a - start, a + shift - timestamp, b - a)
       }
       for await (const sample of sink.buffers(first + shift, last + shift)) {
@@ -78,17 +96,38 @@ async function mixAudio(clips: Clip[], duration: number, output: AudioBufferSour
   }
 }
 
+function mergeTimes(videos: Clip[], duration: number) {
+  const stamps = new Set([0])
+  for (const { times, layer, duration } of videos) {
+    const [start, end] = layer.videoRange ?? [0, duration]
+    stamps.add(Math.round(start * 1_000_000))
+    stamps.add(Math.round(end * 1_000_000))
+    for (const stamp of times) {
+      const time = stamp - (layer.videoOffset ?? 0)
+      if (time >= start && time < end) stamps.add(Math.round(time * 1_000_000))
+    }
+  }
+  return [...stamps].sort((a, b) => a - b).map((tick) => tick / 1_000_000)
+    .filter((time) => time < duration - 0.000001)
+}
+
 export async function renderMergedVideo(layers: LayerItem[], canvases: CanvasItem[], mediaUrls: Record<string, string>,
-  current: () => boolean) {
-  const { AudioBufferSource, BufferTarget, CanvasSource, Output, QUALITY_HIGH, WebMOutputFormat } = await import('mediabunny')
+  current: () => boolean, canvas?: CanvasItem) {
+  const { AudioBufferSource, BufferTarget, CanvasSource, Output, QUALITY_HIGH, WebMOutputFormat, Mp4OutputFormat } = await import('mediabunny')
   const hidden = layers.every(({ hidden }) => hidden)
-  const scene = layout(hidden ? layers : layers.filter(({ hidden }) => !hidden), canvases)
+  const visible = layers.filter(layer => !layer.hidden)
+  const scene = canvas ? {
+    box: { x: 0, y: 0, width: Math.ceil(canvas.width / 2) * 2, height: Math.ceil(canvas.height / 2) * 2, canvasId: canvas.id },
+    layers: visible,
+    clips: undefined,
+  } : layout(hidden ? layers : visible, canvases)
   const controller = new AbortController()
   const { signal } = controller
   const inputs = new Map<string, Promise<Input>>()
   const clips = new Map<string, Clip>()
+  const sounds: Sound[] = []
   const target = new BufferTarget()
-  const output = new Output({ format: new WebMOutputFormat(), target })
+  const output = new Output({ format: canvas ? new Mp4OutputFormat({ fastStart: 'in-memory' }) : new WebMOutputFormat(), target })
   let jobs: Promise<void>[] = []
   function check() {
     if (!current()) controller.abort()
@@ -97,7 +136,8 @@ export async function renderMergedVideo(layers: LayerItem[], canvases: CanvasIte
 
   try {
     for (const layer of scene.layers) {
-      if (layer.kind !== 'video') continue
+      if (layer.kind !== 'video' && layer.kind !== 'audio') continue
+      if (layer.kind === 'audio' && layer.videoMuted) continue
       check()
       const key = layer.mediaId ?? layer.id
       const url = mediaUrls[key]
@@ -108,52 +148,56 @@ export async function renderMergedVideo(layers: LayerItem[], canvases: CanvasIte
         inputs.set(key, pending)
       }
       const input = await pending
+      const audio = layer.videoMuted ? null : await input.getPrimaryAudioTrack()
+      if (audio && !await audio.canDecode()) throw new Error('Cannot decode audio')
+      if (layer.kind === 'audio') {
+        if (!audio) throw new Error('Missing audio track')
+        const duration = Math.min(await audio.computeDuration() - (layer.videoOffset ?? 0), layer.videoRange?.[1] ?? Infinity)
+        sounds.push({ layer, audio, duration })
+        continue
+      }
       const track = await input.getPrimaryVideoTrack()
       if (!track) throw new Error('Missing video track')
       const end = await track.computeDuration()
       const duration = Math.min(end - (layer.videoOffset ?? 0), layer.videoRange?.[1] ?? Infinity)
       if (!Number.isFinite(duration) || duration <= 0) throw new Error('Invalid video duration')
       const times = await videoTimes(track, end)
-      const audio = layer.videoMuted ? null : await input.getPrimaryAudioTrack()
-      if (audio && !await audio.canDecode()) throw new Error('Cannot decode video audio')
-      clips.set(layer.id, { layer, track, audio, duration, times })
+      clips.set(layer.id, { layer, track, audio, duration, sourceLength: end, times })
     }
 
     const videos = [...clips.values()]
-    const duration = Math.max(0, ...videos.map(({ duration }) => duration))
-    if (!duration) throw new Error('No visible video to merge')
-    const stamps = new Set([0])
-    for (const { times, layer, duration } of videos) {
-      const [start, end] = layer.videoRange ?? [0, duration]
-      stamps.add(Math.round(start * 1_000_000))
-      stamps.add(Math.round(end * 1_000_000))
-      for (const stamp of times) {
-        const time = stamp - (layer.videoOffset ?? 0)
-        if (time >= start && time < end) stamps.add(Math.round(time * 1_000_000))
-      }
-    }
-    const times = [...stamps].sort((a, b) => a - b).map((tick) => tick / 1_000_000)
-      .filter((time) => time < duration - 0.000001)
+    const duration = Math.max(0, ...videos.map(({ duration }) => duration), ...sounds.map(({ duration }) => duration))
+    sounds.push(...videos.filter(clip => clip.audio))
+    if (!videos.length) throw new Error('No visible video')
+    const fps = canvas ? Math.max(24, Math.min(60, Math.round(Math.max(...videos.map(({ times, sourceLength }) =>
+      times.length / sourceLength))))) : 0
+    const times = canvas
+      ? Array.from({ length: Math.max(1, Math.round(duration * fps)) }, (_, index) => index / fps)
+      : mergeTimes(videos, duration)
     const { width, height } = scene.box
-    const { canvas, draw } = await makeRenderer({
-      canvas: { ...scene.box, id: '', name: '' }, layers: scene.layers, clips: scene.clips, transparent: true,
-    }, mediaUrls, async (id) => clips.get(id)!, width, height, signal)
-    const video = new CanvasSource(canvas, { codec: 'vp9', quality: QUALITY_HIGH, alpha: 'keep' })
-    output.addVideoTrack(video)
-    const audio = videos.some(({ audio }) => audio) ? new AudioBufferSource({ codec: 'opus', bitrate: 160_000 }) : undefined
+    const composition: CanvasScene = {
+      canvas: canvas ? { ...canvas, width, height } : { ...scene.box, id: '', name: '' },
+      layers: scene.layers, clips: scene.clips, transparent: canvas ? undefined : true,
+    }
+    const { canvas: raster, draw } = await makeRenderer(composition, mediaUrls, async (id) => clips.get(id)!, width, height, signal)
+    const video = new CanvasSource(raster, canvas
+      ? { codec: 'avc', quality: QUALITY_HIGH }
+      : { codec: 'vp9', quality: QUALITY_HIGH, alpha: 'keep' })
+    output.addVideoTrack(video, canvas ? { frameRate: fps } : undefined)
+    const audio = sounds.length ? new AudioBufferSource({ codec: canvas ? 'aac' : 'opus', bitrate: 160_000 }) : undefined
     if (audio) output.addAudioTrack(audio)
     await output.start()
     jobs = [draw(times, (index) => {
       check()
       const time = times[index]
-      return video.add(time, (times[index + 1] ?? duration) - time)
+      return video.add(time, canvas ? 1 / fps : (times[index + 1] ?? duration) - time)
     }).then(() => video.close())]
-    if (audio) jobs.push(mixAudio(videos, duration, audio, signal).then(() => audio.close()))
+    if (audio) jobs.push(mixAudio(sounds, duration, audio, signal).then(() => audio.close()))
     await Promise.all(jobs)
     check()
     await output.finalize()
     if (!target.buffer?.byteLength) throw new Error('Video encoder returned an empty file')
-    return { ...scene.box, hidden, blob: new Blob([target.buffer], { type: 'video/webm' }) }
+    return { ...scene.box, hidden, blob: new Blob([target.buffer], { type: canvas ? 'video/mp4' : 'video/webm' }) }
   } catch (error) {
     controller.abort()
     await output.cancel().catch(() => undefined)

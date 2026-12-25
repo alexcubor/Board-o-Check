@@ -2,16 +2,18 @@ import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type
 import { keyTimes } from '../motionKeys'
 import { TRACKING_FPS } from '../layerTracking'
 import { strings } from '../i18n'
-import type { Point, TrackSelection, TrimRange } from '../types'
+import type { Fade, LayerItem, Point, TrackSelection, TrimRange } from '../types'
 import { Filmstrip } from './Filmstrip'
+import { Waveform } from './Waveform'
+import { AudioFade } from './AudioFade'
 import { useOrder } from './useOrder'
 import { NameField } from './NameField'
 import { keyGroup, keyMoves, MotionTimeline, type KeyMove, type KeyPreview, type MotionLane } from './MotionTimeline'
 import { formatTime, PlaybackReadout, PlaybackTimeline } from './PlaybackTimeline'
 import { TrimTrack } from './TrimTimeline'
-import { VisibilityIcon } from './VisibilityIcon'
+import { SoundIcon, VisibilityIcon } from './VisibilityIcon'
 
-export type TimelineRow = { selected: boolean; id: string; name: string; video: boolean; src?: string; muted?: boolean; hidden?: boolean; lane?: MotionLane }
+export type TimelineRow = { selected: boolean; id: string; name: string; kind: LayerItem['kind']; src?: string; muted?: boolean; hidden?: boolean; lane?: MotionLane; fade?: Fade; onFade?: (id: string, fade: Fade) => void }
 
 type Props = {
   name: string
@@ -67,17 +69,17 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
   const tracks = rows.map((row) => {
     const length = lengths?.[row.id] ?? 0
     return {
-      ...row, length,
+      ...row, length, media: row.kind === 'video' || row.kind === 'audio',
       state: {
         'data-timeline-id': row.id,
-        'data-tall': Boolean(row.video && length && row.lane && duration) || undefined,
+        'data-tall': Boolean(row.kind === 'video' && length && row.lane && duration) || undefined,
         'data-hidden': row.hidden || undefined,
         'data-selected': (preview ? preview.has(row.id) : row.selected) || undefined,
       },
     }
   })
-  const bounds = tracks.map(({ id, video, length }) => ({
-    id, edges: video && length ? ranges?.[id] ?? [0, length] : [0, duration],
+  const bounds = tracks.map(({ id, media, length }) => ({
+    id, edges: media && length ? ranges?.[id] ?? [0, length] : [0, duration],
   }))
   const edges = bounds.flatMap((row) => row.edges)
   const lanes = tracks.flatMap(({ lane }) => lane ? [lane] : [])
@@ -268,7 +270,7 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
           <strong title={name}>{name}</strong>
           {playback && <PlaybackReadout {...playback} />}
         </div>
-        {tracks.map(({ id, name, video, hidden, muted, state }) => {
+        {tracks.map(({ id, name, kind, media, hidden, muted, state }) => {
           const visibility = hidden ? strings.showLayer(name) : strings.hideLayer(name)
           const sound = muted ? strings.unmuteLayer(name) : strings.muteLayer(name)
           return (
@@ -291,18 +293,13 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
                 onCancel={() => setEditing(undefined)} />
                 : <button type="button" className="timeline-name" title={name}
                   onPointerDown={(event) => order.start(event, id)}>{name}</button>}
-              <button type="button" className="timeline-eye" title={visibility} aria-label={visibility}
+              {kind !== 'audio' && <button type="button" className="timeline-eye" title={visibility} aria-label={visibility}
                 aria-pressed={!hidden} onClick={() => onVisibility(id, Boolean(hidden))}>
                 <VisibilityIcon hidden={Boolean(hidden)} />
-              </button>
-              {video && <button type="button" className="timeline-mute" title={sound} aria-label={sound}
+              </button>}
+              {media && <button type="button" className="timeline-mute" title={sound} aria-label={sound}
                 aria-pressed={Boolean(muted)} onClick={() => onMute(id, !muted)}>
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-                  strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M2 6h2.5L8 3v10l-3.5-3H2z" />
-                  <path d={muted ? 'm10.5 6 3.5 4m0-4-3.5 4'
-                    : 'M10.5 6a3 3 0 0 1 0 4m1.7-5.8a5.4 5.4 0 0 1 0 7.6'} />
-                </svg>
+                <SoundIcon muted={Boolean(muted)} />
               </button>}
             </div>
           )
@@ -338,22 +335,23 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
               </span>)}
             </div>}
           </div> : <div className="timeline-ruler timeline-empty">{strings.timelineEmpty}</div>}
-          {tracks.map(({ id, video, src, lane, length, state }) => (
+          {tracks.map(({ id, media, kind, src, lane, length, state, fade, onFade }) => (
             <div className="timeline-row timeline-content" key={id} {...state}
               data-moving={order.position(id)['data-moving']}
               style={{ ...order.position(id).style, ...(shift?.id === id ? { '--clip-shift': `${shift.delta / extent * 100}%` } : {}) } as CSSProperties}>
-              {video && length > 0 && <div className="timeline-film">
+              {media && length > 0 && <div className="timeline-film">
                 <div className="timeline-clip" style={{ width: position(length - Math.min(0, offsets?.[id] ?? 0)) }}>
                   <TrimTrack duration={length - Math.min(0, offsets?.[id] ?? 0)} sourceLength={length} range={ranges?.[id] ?? [0, length]} frames={frameTimes?.[id] ?? []}
+                    overlay={onFade && <AudioFade value={fade} range={ranges?.[id] ?? [0, length]} onChange={value => onFade(id, value)} />}
                     targets={bounds.flatMap((row) => row.id === id ? [] : row.edges)}
                     offset={offsets?.[id]} slipping={slipping === id} onSlip={(offset) => onSlip?.(id, offset)}
                     onStart={() => onTrimStart?.(id)} onEnd={(commit) => onTrimEnd?.(commit)}
                     onChange={(range, edge, commit) => onTrim?.(id, range, edge, commit)}>
-                    {src && <Filmstrip key={src} src={src} duration={length} />}
+                    {src && (kind === 'audio' ? <Waveform url={src} /> : <Filmstrip key={src} src={src} duration={length} />)}
                   </TrimTrack>
                 </div>
               </div>}
-              {(!video || !length) && (!lane || !duration) && <div className="timeline-static" />}
+              {(!media || !length) && (!lane || !duration) && <div className="timeline-static" />}
               {lane && duration > 0 && <MotionTimeline key={lane.track.id} {...lane} extent={extent}
                 group={(id, times, include) => keyGroup(lanes, id, times, include, duration, edges)}
                 preview={keyPreview} onPreview={setKeys} />}

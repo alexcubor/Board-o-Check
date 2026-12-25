@@ -189,6 +189,12 @@ button {
 
 .properties-layer[data-hidden] {
   color: var(--dim);
+  opacity: 0.55;
+}
+
+.properties-layer[data-hidden] .properties-name,
+.layer-heading[data-muted] .layer-heading-name {
+  opacity: 0.7;
 }
 
 .properties-layer:hover {
@@ -610,6 +616,11 @@ button {
 .layer-heading[data-text]:not(:has(.layer-heading-name)) {
   height: var(--row);
   grid-template-rows: var(--row);
+}
+
+.layer-heading:has(> :is(.layer-heading-name, .name-input)):not(:has(.layer-heading-tools)) {
+  height: 15px;
+  grid-template-rows: 15px;
 }
 
 .layer-heading[data-visible] :is(button, input) {
@@ -1501,7 +1512,61 @@ button {
   pointer-events: none;
 }
 
-.playback-transport[data-visible] {
+.playback-transport.audio-transport {
+  opacity: 1;
+  pointer-events: none;
+  padding-inline: 8px;
+  background: var(--widget-down);
+  border-radius: 7px;
+}
+
+.audio-transport:not([inert]) :is(.video-start, .video-toggle, .playback-timeline) {
+  pointer-events: auto;
+}
+
+.audio-transport .playback-track {
+  --thumb-size: 0px;
+  height: calc(100% - 6px);
+}
+
+.audio-transport .playback-track::before {
+  inset: 0 auto 0 var(--playback-progress);
+  width: 1px;
+  height: auto;
+  translate: 0;
+  border-radius: 0;
+  background: #edf5e6;
+  z-index: 1;
+}
+
+.audio-transport .playback-timeline::-webkit-slider-thumb {
+  opacity: 0;
+}
+
+.audio-transport .playback-timeline::-moz-range-thumb {
+  opacity: 0;
+}
+
+.audio-wave {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  color: #52d98e;
+}
+
+.audio-transport .playback-timeline {
+  clip-path: var(--wave-hit, inset(30% 0));
+  background: transparent;
+  cursor: ew-resize;
+}
+
+.audio-transport .playback-timeline::-webkit-slider-runnable-track {
+  background: transparent;
+}
+
+.playback-transport[data-visible]:not(.audio-transport) {
   pointer-events: auto;
 }
 
@@ -1734,12 +1799,12 @@ button {
   opacity: .7;
 }
 
-.timeline-mute[aria-pressed='true'] {
+:is(.timeline-mute, .layer-mute)[aria-pressed='true'] {
   color: #ed716a;
   opacity: .72;
 }
 
-.timeline-mute[aria-pressed='true']:hover {
+:is(.timeline-mute, .layer-mute)[aria-pressed='true']:hover {
   opacity: .9;
 }
 
@@ -1798,12 +1863,23 @@ button {
   margin: 0;
 }
 
-.timeline-thumbnails {
+.timeline-thumbnails,
+.timeline-strip > .audio-wave {
   position: absolute;
   inset: 0;
   width: var(--film-width, 100%);
   height: 100%;
   translate: var(--film-shift) 0;
+}
+
+.timeline-thumbnails {
+  overflow: hidden;
+}
+
+.timeline-thumbnails canvas {
+  position: absolute;
+  height: 100%;
+  width: auto;
 }
 
 .timeline-strip {
@@ -1813,12 +1889,16 @@ button {
   pointer-events: none;
 }
 
-.timeline-strip:has(.timeline-thumbnails[data-ready]) + .trim-keep {
+.timeline-strip:has(.audio-wave) {
+  background: var(--widget-down);
+}
+
+.timeline-strip:has(.audio-wave, .timeline-thumbnails[data-ready]) + .trim-keep {
   background: transparent;
   border-color: color-mix(in srgb, var(--accent-ring) 36%, transparent);
 }
 
-.timeline-row[data-selected] .timeline-strip:has(.timeline-thumbnails[data-ready]) + .trim-keep {
+.timeline-row[data-selected] .timeline-strip:has(.audio-wave, .timeline-thumbnails[data-ready]) + .trim-keep {
   background: color-mix(in srgb, var(--accent-ring) 20%, transparent);
   border-color: var(--accent-ring);
 }
@@ -1828,6 +1908,44 @@ button {
   outline: 1px dashed var(--text);
   outline-offset: -2px;
   cursor: ew-resize;
+}
+
+.audio-fade {
+  position: absolute;
+  inset: 0 calc(100% - var(--trim-end)) 0 var(--trim-start);
+  pointer-events: none;
+}
+
+.audio-fade::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgb(0 0 0 / 60%);
+  clip-path: var(--curve);
+}
+
+.fade-handle {
+  position: absolute;
+  top: -2px;
+  left: clamp(1px, var(--rise), calc(100% - 1px));
+  translate: -50% 0;
+  width: 6px;
+  height: 9px;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: #ccc;
+  cursor: ew-resize;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.fade-handle + .fade-handle {
+  left: clamp(1px, calc(100% - var(--fall)), calc(100% - 1px));
+}
+
+.fade-handle:is(:hover, :active) {
+  background: var(--text);
 }
 
 .timeline-row[data-hidden] .timeline-clip {
@@ -2009,7 +2127,7 @@ button {
   outline: none;
 }
 
-.playback-track:has(.playback-timeline:is(:hover, :active, :focus-visible)) {
+.playback-track:has(.playback-timeline:is(:hover, :active, :focus-visible)):not(:has(.audio-wave)) {
   --track-height: 5px;
   --thumb-size: 12px;
 }

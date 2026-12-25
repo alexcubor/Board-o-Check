@@ -44,7 +44,7 @@ export function LayerHeading({
   const previewBlend = useCallback((_id: string, mode: BlendMode | null) => onPreviewBlend(ids, mode), [ids, onPreviewBlend])
   return (
     <>
-      <div className="layer-heading-tools">
+      {!objects.some(item => item.kind === 'audio') && <div className="layer-heading-tools">
         <button type="button" className="layer-heading-eye"
           aria-label={mixedVisibility ? `${strings.mixedValues}. ${visibility}` : visibility}
           title={mixedVisibility ? `${strings.mixedValues}. ${visibility}` : visibility}
@@ -65,7 +65,7 @@ export function LayerHeading({
         <BlendMenu layerId={id} value={blendMode} mixed={mixedBlend} onPreview={previewBlend}
           onCommit={(_id, mode) => onBlend(ids, mode)} floating />
         </>}
-      </div>
+      </div>}
       {'kind' in layer && layer.kind === 'text' && !grouped ? null : editing ? <NameField initial={name} label={strings.elementName}
         onCommit={(value) => onRename(id, value)} onCancel={onRenameCancel} />
         : grouped || locked ? <span className="layer-heading-name" data-source={!grouped && layer.sourcePath} title={layers.map(({ name }) => name).join(', ')}>{title}</span>
