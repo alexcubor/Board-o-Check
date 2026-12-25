@@ -18,7 +18,7 @@ import { isMaskBrush, MAX_ERASER_SIZE, MIN_ERASER_SIZE, toolFromCode, type Board
 import { encodePng, exportPng, renderMergedLayers, renderPng } from './exportPng'
 import { isDesktop } from './folderAccess'
 import { canTrackLayer, deletePoints, TRACKING_FPS, readTrackingSettings } from './layerTracking'
-import { animationClock, clipClock, clockTime, keyTimes, motionOffset, recordFrame, recordKey, retimeKeys } from './motionKeys'
+import { animationClock, clockTime, keyTimes, motionOffset, recordFrame, recordKey, retimeKeys } from './motionKeys'
 import { cropPixels, layerPixels, LayerRasterError, loadMedia } from './layerRaster'
 import { copySelectedPixels, deleteSelectedPixels, intersect, selectLayerPixels, type CopiedPixels, type PixelSelection } from './pixelSelection'
 import { saveLiquifyMesh, type LiquifyRaster } from './liquify'
@@ -83,6 +83,13 @@ type CopiedObjects = {
   sourceCanvases: CanvasItem[]
 }
 
+type Snapshot = Doc & { selection: string[] }
+type Deletion = { files: string[]; timelines: string[] }
+
+function sameSelection(a: string[], b: string[]) {
+  return a.length === b.length && a.every((id, index) => id === b[index])
+}
+
 type ClipboardContent = { token: string } & (CopiedLayer | CopiedObjects | {
   kind: 'pixels'
   image: Promise<CopiedPixels | undefined>
@@ -143,6 +150,13 @@ function protectsCanvas(prev: Doc, next: Doc) {
   })
 }
 
+function keyAt(track: NonNullable<LayerItem['tracking']>, time: number, frames: number[]) {
+  const rate = track.version === 3 ? 1 : TRACKING_FPS
+  const index = frameIndex(frames, time)
+  return keyTimes(track).find((stamp) => Math.abs(stamp / rate - time) <= 0.000002 ||
+    (index >= 0 && frameIndex(frames, stamp / rate) === index))
+}
+
 export function App() {
   const [canvases, setCanvases] = useState(loadCanvases)
   const [layers, setLayers] = useState<LayerItem[]>(loadLayers)
@@ -150,31 +164,41 @@ export function App() {
   const [mediaReady, setMediaReady] = useState(false)
   const [selection, setSelection] = useState<string[]>([])
   const [cacheFocus, setCacheFocus] = useState<string>()
-  const selectItems = useCallback((ids: string[]) => {
-    setSelection(ids)
-    setCacheFocus(ids.at(-1))
-  }, [])
   const primaryId = selection.at(-1)
   const selectedId = canvases.find((canvas) => canvas.id === primaryId)?.id ?? null
   const [timelines, setTimelines] = useState<string[]>([])
   const [timelineHost, setTimelineHost] = useState<HTMLDivElement | null>(null)
   const selectedLayer = layers.find((layer) => layer.id === primaryId)
   const selectedLayerId = selectedLayer?.id ?? null
-  const [activeKey, setActiveKey] = useState<string>()
-  const track = selectedLayer?.tracking
-  const clock = layers.find(({ id }) => id === track?.clockId)
-  const keyOwner = clock && (clock.canvasId ?? clock.id)
-  const stamps = useMemo(() => {
-    if (!track) return []
-    const rate = track.version === 3 ? 1 : TRACKING_FPS
-    return keyTimes(track).map((stamp) => stamp / rate)
-  }, [track])
-  const onFrame = useCallback((time: number, frames: number[]) => {
-    const index = frameIndex(frames, time)
-    const exists = stamps.some((stamp) => Math.abs(stamp - time) <= 0.000002 ||
-      (index >= 0 && frameIndex(frames, stamp) === index))
-    setActiveKey(exists ? selectedLayerId ?? undefined : undefined)
-  }, [stamps, selectedLayerId])
+  const [activeKey, setActiveKey] = useState<'linear' | 'both'>()
+  const keyFrames = useRef<number[]>([])
+  const seekKey = useRef<((time: number) => void) | undefined>(undefined)
+  const [neighbors, setNeighbors] = useState<{ previous?: number; next?: number }>({})
+  const timelineLayers = useMemo(() => layers.filter((layer) =>
+    selection.includes(layer.id) && !layer.locked && layer.canvasId !== null), [layers, selection])
+  const animated = timelineLayers.find((layer) => layer.tracking?.samples.length)
+  const clock = layers.find(({ id }) => id === animated?.tracking?.clockId)
+  const keyOwner = clock ? clock.canvasId ?? clock.id : animated?.canvasId ?? undefined
+  const onFrame = useCallback((time: number, frames: number[], seek: (time: number) => void) => {
+    keyFrames.current = frames
+    seekKey.current = seek
+    let previous: number | undefined
+    let next: number | undefined
+    const modes = timelineLayers.map(({ tracking }) => {
+      if (!tracking) return
+      const stamp = keyAt(tracking, time, frames)
+      const rate = tracking.version === 3 ? 1 : TRACKING_FPS
+      for (const key of keyTimes(tracking)) {
+        if (key === stamp) continue
+        const seconds = key / rate
+        if (seconds < time && (previous === undefined || seconds > previous)) previous = seconds
+        if (seconds > time && (next === undefined || seconds < next)) next = seconds
+      }
+      if (stamp !== undefined) return tracking.easing?.[stamp] ?? 'linear'
+    })
+    setNeighbors((current) => current.previous === previous && current.next === next ? current : { previous, next })
+    setActiveKey(modes.every((mode) => mode === 'both') ? 'both' : modes.every(Boolean) ? 'linear' : undefined)
+  }, [timelineLayers])
   const timelineId = selection.reduce<string | null>((canvasId, id) =>
     timelines.includes(id) ? layers.find((layer) => layer.id === id)?.canvasId ?? canvasId : canvasId, null)
   const [hoveredLayer, setHoveredLayer] = useState<string>()
@@ -182,7 +206,7 @@ export function App() {
   const [weightPreview, setWeightPreview] = useState<LayerItem>()
   const [colorPreview, setColorPreview] = useState<ColorPreview>()
   const [blendPreview, setBlendPreview] = useState<{ ids: string[]; blendMode: BlendMode } | null>(null)
-  const [blurPreview, setBlurPreview] = useState<{ id: string; value: number } | null>(null)
+  const [blurPreview, setBlurPreview] = useState<{ ids: string[]; value: number } | null>(null)
   const [opacityPreview, setOpacityPreview] = useState<{ ids: string[]; value: number } | null>(null)
   const [camera, setCamera] = useState<Camera>(INITIAL_CAMERA)
   const [editing, setEditing] = useState<Editing>(null)
@@ -222,11 +246,11 @@ export function App() {
   const selectedIdRef = useRef(selectedId)
   const selectedLayerIdRef = useRef(selectedLayerId)
   const viewportRef = useRef<HTMLDivElement>(null)
-  const history = useRef({ past: [] as Doc[], future: [] as Doc[] })
-  const deletedFiles = useRef(new WeakMap<Doc, string[]>())
+  const history = useRef({ past: [] as Snapshot[], future: [] as Snapshot[] })
+  const deletions = useRef(new WeakMap<Doc, Deletion>())
   const pendingMediaIds = useRef(new Set<string>())
   const clipboardContent = useRef<ClipboardContent | null>(null)
-  const gestureBefore = useRef<Doc | null>(null)
+  const gestureBefore = useRef<Snapshot | null>(null)
   const fitted = useRef(false)
   const timelinesRef = useRef(timelines)
   const viewKey = useRef(LOCAL_VIEW_KEY)
@@ -401,6 +425,26 @@ export function App() {
 
   const readDocument = useCallback(() => ({ canvases: canvasesRef.current, layers: layersRef.current }), [])
 
+  const snapshot = useCallback((): Snapshot => ({ ...readDocument(), selection: selectionRef.current }), [readDocument])
+
+  const remember = useCallback((before: Snapshot) => {
+    history.current.past.push(before)
+    if (history.current.past.length > 100) history.current.past.shift()
+    history.current.future = []
+  }, [])
+
+  const setItems = useCallback((ids: string[]) => {
+    selectionRef.current = ids
+    setSelection(ids)
+    setCacheFocus(ids.at(-1))
+  }, [])
+
+  const selectItems = useCallback((ids: string[]) => {
+    if (sameSelection(selectionRef.current, ids)) return
+    if (!gestureBefore.current) remember(snapshot())
+    setItems(ids)
+  }, [remember, snapshot, setItems])
+
   const clearPixelSelection = useCallback(() => {
     selectionRequest.current++
     selectingPixels.current = false
@@ -464,21 +508,20 @@ export function App() {
   }, [canvases, layers])
 
   const commitDoc = useCallback(
-    (recipe: (doc: Doc) => Doc, controls = false, files: string[] = []) => {
-      const prev = { canvases: canvasesRef.current, layers: layersRef.current }
+    (recipe: (doc: Doc) => Doc, controls = false, deletion?: Deletion) => {
+      const before = snapshot()
+      const prev = readDocument()
       const updated = recipe(prev)
       if (!controls && (protectsCanvas(prev, updated) ||
         prev.layers.some((layer) => layer.locked && !updated.layers.includes(layer)))) return
       const next = recordVariantEdits(prev, updated)
-      history.current.past.push(prev)
-      if (files.length) deletedFiles.current.set(prev, files)
-      if (history.current.past.length > 100) history.current.past.shift()
-      history.current.future = []
+      remember(before)
+      if (deletion) deletions.current.set(before, deletion)
       applyDoc(next)
-      saveFolder(next, false, files)
+      saveFolder(next, false, deletion?.files)
       void pruneMedia()
     },
-    [applyDoc, saveFolder, pruneMedia],
+    [applyDoc, saveFolder, pruneMedia, remember, snapshot, readDocument],
   )
 
   const activateCanvasVariant = useCallback((canvas: CanvasItem, variantId?: string, added?: CanvasVariant) => {
@@ -566,12 +609,18 @@ export function App() {
     }
   }, [commitDoc, openingRef, pruneMedia])
 
-  const commitTrim = useCallback((id: string, range: TrimRange | undefined, offset: number) => {
+  const commitTrim = useCallback((id: string, range: TrimRange | undefined, offset: number, delta = 0) => {
     if (openingRef.current || gestureBefore.current || trackingJob.current) return
     const layer = layersRef.current.find((item) => item.id === id)
     if (!layer || layer.kind !== 'video' || (layer.videoRange?.[0] === range?.[0] && layer.videoRange?.[1] === range?.[1] && (layer.videoOffset ?? 0) === offset)) return
+    let tracking = layer.tracking
+    if (delta && tracking?.samples.length) {
+      const rate = tracking.version === 3 ? 1 : TRACKING_FPS
+      tracking = retimeKeys(tracking, new Map(keyTimes(tracking).map((stamp) => [stamp, stamp / rate + delta])))
+      setTrackSelection(new Map())
+    }
     commitDoc((doc) => ({
-      ...doc, layers: doc.layers.map((item) => item === layer ? { ...layer, videoRange: range, videoOffset: offset || undefined } : item),
+      ...doc, layers: doc.layers.map((item) => item === layer ? { ...layer, tracking, videoRange: range, videoOffset: offset || undefined } : item),
     }))
   }, [commitDoc, openingRef])
 
@@ -636,7 +685,7 @@ export function App() {
     setPixelSelection(null)
     setLayerMenu(null)
     setOperationNotice(prompt ? strings.smartSelecting : null)
-    setSelection([id])
+    selectItems([id])
     try {
       const area = await selectLayerPixels(layer, parent, { mediaUrls, viewport: viewportRef.current, captureVideoFrame: Boolean(prompt) }, prompt)
       if (request !== selectionRequest.current || openingRef.current) return
@@ -736,7 +785,7 @@ export function App() {
         ...current,
         layers: current.layers.flatMap((layer) => layer.id === top.id ? [merged] : ids.has(layer.id) ? [] : [layer]),
       }))
-      selectItems([merged.id])
+      setItems([merged.id])
       return
     }
     const allHidden = selected.every(({ hidden }) => hidden)
@@ -824,7 +873,7 @@ export function App() {
         ...current,
         layers: current.layers.flatMap((layer) => layer.id === top.id ? [merged] : ids.has(layer.id) ? [] : [layer]),
       }))
-      if (!single) selectItems([id])
+      if (!single) setItems([id])
       if (videoMerge && merged.canvasId !== null) {
         setTimelines((current) => current.some((layer) => ids.has(layer)) ? [...current, id] : current)
       }
@@ -840,7 +889,7 @@ export function App() {
         void pruneMedia()
       }
     }
-  }, [commitDoc, mediaUrls, openingRef, pruneMedia, readDocument, selectItems])
+  }, [commitDoc, mediaUrls, openingRef, pruneMedia, readDocument, setItems])
 
   const onCamera = useCallback((next: Camera) => {
     cameraRef.current = next
@@ -860,28 +909,33 @@ export function App() {
 
   const onGestureStart = useCallback(() => {
     if (gestureBefore.current) return
-    gestureBefore.current = { canvases: canvasesRef.current, layers: layersRef.current }
-  }, [])
+    gestureBefore.current = snapshot()
+  }, [snapshot])
 
   const onGestureEnd = useCallback(() => {
     const before = gestureBefore.current
     gestureBefore.current = null
     if (!before) return
-    const after = recordVariantEdits(before, { canvases: canvasesRef.current, layers: layersRef.current })
-    if (sameDoc(before, after)) return
+    const original = { canvases: before.canvases, layers: before.layers }
+    const after = recordVariantEdits(original, readDocument())
+    if (sameDoc(original, after)) {
+      if (!sameSelection(before.selection, selectionRef.current)) remember(before)
+      return
+    }
     if (after.layers !== layersRef.current) onLiveLayers(after.layers)
-    history.current.past.push(before)
-    if (history.current.past.length > 100) history.current.past.shift()
-    history.current.future = []
+    remember(before)
     saveFolder(after)
     void pruneMedia()
-  }, [onLiveLayers, saveFolder, pruneMedia])
+  }, [onLiveLayers, saveFolder, pruneMedia, readDocument, remember])
 
   const onGestureCancel = useCallback(() => {
     const before = gestureBefore.current
     gestureBefore.current = null
-    if (before) applyDoc(before)
-  }, [applyDoc])
+    if (before) {
+      applyDoc(before)
+      setItems(before.selection)
+    }
+  }, [applyDoc, setItems])
 
   const duplicateElement = useCallback((origin: CanvasItem | LayerItem) => {
     const currentLayers = layersRef.current
@@ -905,17 +959,24 @@ export function App() {
   }, [onLiveLayers, onLiveUpdate])
 
   const restore = useCallback(
-    (next: Doc, undo: boolean) => {
-      const current = readDocument()
-      const files = deletedFiles.current.get(next)
-      if (files) deletedFiles.current.set(current, files)
+    (next: Snapshot, undo: boolean) => {
+      const current = snapshot()
+      const deletion = deletions.current.get(next)
+      if (deletion) deletions.current.set(current, deletion)
       if (undo) history.current.future.push(current)
       else history.current.past.push(current)
-      applyDoc(next)
-      saveFolder(next, false, files, undo)
+      setItems(next.selection)
+      if (next.layers === current.layers && next.canvases === current.canvases) return
+      const doc = { layers: next.layers, canvases: next.canvases }
+      applyDoc(doc)
+      if (deletion) {
+        setTimelines((open) => undo ? [...new Set([...open, ...deletion.timelines])]
+          : open.filter((id) => !deletion.timelines.includes(id)))
+      }
+      saveFolder(doc, false, deletion?.files, undo)
       void pruneMedia()
     },
-    [applyDoc, readDocument, saveFolder, pruneMedia],
+    [applyDoc, snapshot, saveFolder, pruneMedia, setItems],
   )
 
   const undo = useCallback(() => {
@@ -1097,8 +1158,8 @@ export function App() {
     }
     commitDoc((doc) => ({ ...doc, layers: [...doc.layers, next] }))
     clearPixelSelection()
-    selectItems([next.id])
-  }, [clearPixelSelection, commitDoc, openingRef, selectItems])
+    setItems([next.id])
+  }, [clearPixelSelection, commitDoc, openingRef, setItems])
 
   const savePath = useCallback((path: PenPath) => {
     if (openingRef.current || gestureBefore.current) return
@@ -1127,47 +1188,52 @@ export function App() {
 
   const keyTime = useCallback((layer: LayerItem) => {
     const viewport = viewportRef.current
-    const clock = layer.tracking?.clockId
-    if (!viewport || !layer.tracking?.recording || !clock) return
-    const video = clipClock(viewport, clock)
+    if (!viewport || !layer.tracking?.recording) return
+    const video = animationClock(layer, readDocument(), viewport, activeTimeline.current)
     return video ? clockTime(viewport, video) : undefined
-  }, [])
+  }, [readDocument])
 
-  const toggleAnimation = useCallback((id: string, addKey = false) => {
+  const cycleKeys = useCallback((ids: string[]) => {
     const viewport = viewportRef.current
     if (!viewport || openingRef.current || gestureBefore.current || trackingJob.current) return
     const doc = readDocument()
-    const layer = doc.layers.find((item) => item.id === id)
-    if (!layer || layer.locked) return
-    let tracking = layer.tracking
-    if (tracking?.recording && !addKey) {
-      tracking = { ...tracking, recording: undefined }
-    } else {
+    const changes = new Map<string, LayerItem>()
+    for (const layer of doc.layers) {
+      if (!ids.includes(layer.id) || layer.locked) continue
       const video = animationClock(layer, doc, viewport, activeTimeline.current)
       const clockId = video?.closest<HTMLElement>('[data-layer-id]')?.dataset.layerId
       if (!video || !clockId) {
         setOperationNotice(strings.animationNeedsVideo)
         return
       }
-      const rate = tracking?.version === 3 ? 1 : TRACKING_FPS
+      const previous = layer.tracking
       const time = clockTime(viewport, video)
-      if (addKey && tracking?.samples.some(([stamp]) => Math.abs(stamp / rate - time) <= 0.000002)) return
-      const samples = tracking?.samples.length
-        ? tracking.samples.map(([stamp, ...pose]): TrackingSample => [stamp / rate, ...pose])
-        : [[time, layer.x, layer.y, layer.width, layer.height] as TrackingSample]
-      tracking = {
-        ...(tracking ?? { id: crypto.randomUUID(), manual: true }),
-        clockId, version: 3, recording: true, samples,
-        observations: tracking?.samples.length ? tracking.observations?.map((stamp) => stamp / rate) : undefined,
-        easing: tracking?.easing && Object.fromEntries(Object.entries(tracking.easing).map(([stamp, mode]) => [Number(stamp) / rate, mode])),
+      const stamp = previous && keyAt(previous, time, keyFrames.current)
+      if (previous && stamp !== undefined) {
+        if (previous.easing?.[stamp]) {
+          const tracking = deletePoints({ ...previous, clockId }, new Set([stamp]))
+          const frame = trackedBounds(layer, motionOffset(layer, time))
+          changes.set(layer.id, tracking.manual && !tracking.samples.length
+            ? { ...layer, ...frame, tracking: undefined } : { ...layer, tracking })
+        } else {
+          const easing = { ...previous.easing, [stamp]: 'both' as const }
+          changes.set(layer.id, { ...layer, tracking: { ...previous, clockId, easing } })
+        }
+        continue
       }
-      if (addKey && layer.tracking?.samples.length) {
-        const current = { ...layer, tracking }
-        tracking = recordFrame(current, time, trackedBounds(layer, motionOffset(current, time))).tracking
+      const rate = previous?.version === 3 ? 1 : TRACKING_FPS
+      const samples = previous?.samples.map(([stamp, ...pose]): TrackingSample => [stamp / rate, ...pose]) ?? []
+      const tracking = {
+        ...(previous ?? { id: crypto.randomUUID(), manual: true as const }),
+        clockId, version: 3 as const, recording: true as const, samples,
+        observations: previous?.observations?.map((stamp) => stamp / rate),
+        easing: previous?.easing && Object.fromEntries(Object.entries(previous.easing).map(([stamp, mode]) => [Number(stamp) / rate, mode])),
       }
+      const current = { ...layer, tracking }
+      changes.set(layer.id, recordFrame(current, time, trackedBounds(layer, motionOffset(current, time))))
     }
     setOperationNotice(null)
-    commitDoc((current) => ({ ...current, layers: current.layers.map((item) => item.id === id ? { ...item, tracking } : item) }))
+    if (changes.size) commitDoc((current) => ({ ...current, layers: current.layers.map((item) => changes.get(item.id) ?? item) }))
   }, [commitDoc, openingRef, readDocument])
 
   const nudgeSelection = useCallback((dx: number, dy: number) => {
@@ -1186,7 +1252,7 @@ export function App() {
     return true
   }, [commitDoc, keyTime])
 
-  const removeSelected = useCallback(async (cut = false) => {
+  const removeSelected = useCallback(async (cut = false, panel?: 'timeline' | 'layers') => {
     const ids = new Set(selectionRef.current)
     for (const canvas of canvasesRef.current) if (canvas.locked) ids.delete(canvas.id)
     for (const layer of layersRef.current) {
@@ -1227,13 +1293,34 @@ export function App() {
         return
       }
     }
+    const removed = new Set(doc.layers.filter((layer) => ids.has(layer.id) || (layer.canvasId && ids.has(layer.canvasId)))
+      .map((layer) => layer.id))
+    const selection = selectionRef.current.filter((id) => ids.has(id))
+    const timelines = timelinesRef.current.filter((id) => removed.has(id))
+    const primary = panel && doc.layers.find((layer) => layer.id === selection.at(-1))
+    let neighbor: LayerItem | undefined
+    if (primary?.canvasId) {
+      const rows = doc.layers.filter((layer) => layer.canvasId === primary.canvasId &&
+        (panel !== 'timeline' || (!layer.locked && timelinesRef.current.includes(layer.id))))
+      if (panel === 'layers') rows.reverse()
+      const index = rows.indexOf(primary)
+      neighbor = rows.slice(index + 1).find((row) => !removed.has(row.id)) ??
+        rows.slice(0, index).reverse().find((row) => !removed.has(row.id))
+    }
     commitDoc((doc) => ({
       canvases: doc.canvases.filter((canvas) => !ids.has(canvas.id)),
-      layers: doc.layers.filter((layer) => !ids.has(layer.id) && (layer.canvasId === null || !ids.has(layer.canvasId))),
-    }), false, files)
-    setSelection([])
+      layers: doc.layers.filter((layer) => !removed.has(layer.id)),
+    }), false, { files, timelines })
+    setTimelines((open) => open.filter((id) => !removed.has(id)))
+    setItems(neighbor ? [neighbor.id] : [])
+    if (neighbor) {
+      requestAnimationFrame(() => {
+        const selector = panel === 'timeline' ? '.timeline-rows' : '.properties-name[aria-pressed="true"]'
+        document.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true })
+      })
+    }
     setEditing(null)
-  }, [afterSave, commitDoc, folder.filePath, openingRef, readDocument])
+  }, [afterSave, commitDoc, folder.filePath, openingRef, readDocument, setItems])
 
   const previewBlend = useCallback((target: string | string[], blendMode: BlendMode | null) => {
     const ids = typeof target === 'string' ? [target] : target
@@ -1241,8 +1328,8 @@ export function App() {
       : current?.ids.length === ids.length && current.ids.every((id, index) => id === ids[index]) ? null : current)
   }, [])
 
-  const previewBlur = useCallback((id: string, value: number | null) => {
-    setBlurPreview((current) => value === null ? (current?.id === id ? null : current) : { id, value })
+  const previewBlur = useCallback((ids: string[], value: number | null) => {
+    setBlurPreview(value === null ? null : { ids, value })
   }, [])
 
   const previewLayerOpacity = useCallback((ids: string[], percent: number | null) => {
@@ -1471,6 +1558,17 @@ export function App() {
     }))
   }, [commitDoc, openingRef])
 
+  const reorder = useCallback((rows: LayerItem[]) => {
+    if (openingRef.current || gestureBefore.current || trackingJob.current) return
+    const current = layersRef.current
+    const canvasId = rows[0].canvasId
+    const stack = current.filter((layer) => layer.canvasId === canvasId)
+    if (stack.length !== rows.length || rows.some((layer) => !stack.includes(layer))) return
+    let index = rows.length
+    const next = current.map((layer) => layer.canvasId === canvasId ? rows[--index] : layer)
+    if (next.some((layer, i) => layer !== current[i])) commitDoc((doc) => ({ ...doc, layers: next }))
+  }, [commitDoc, openingRef])
+
   const stepLayerOrder = useCallback((direction: number) => {
     const current = layersRef.current
     const selected = new Set(selectionRef.current)
@@ -1479,7 +1577,7 @@ export function App() {
     for (let index = direction > 0 ? next.length - 1 : 0; index >= 0 && index < next.length; index -= direction) {
       const layer = next[index]
       const neighbor = neighbors.get(layer.canvasId)
-      if (neighbor !== undefined && !layer.locked && !next[neighbor].locked && selected.has(layer.id) && !selected.has(next[neighbor].id)) {
+      if (neighbor !== undefined && selected.has(layer.id) && !selected.has(next[neighbor].id)) {
         next[index] = next[neighbor]
         next[neighbor] = layer
       }
@@ -1801,7 +1899,7 @@ export function App() {
             const y = (command.y ?? (canvas?.height ?? svg.height) / 2) - svg.height / 2
             const layers = svg.layers.map((item) => ({ ...item, canvasId, x: item.x + x, y: item.y + y }))
             commitDoc((doc) => ({ ...doc, layers: [...doc.layers, ...layers] }))
-            selectItems([layers.at(-1)!.id])
+            setItems([layers.at(-1)!.id])
             if (canvas) revealBounds(canvas)
             return layers.at(-1)
           }
@@ -1871,7 +1969,7 @@ export function App() {
       removeSelected,
       zoomReset,
       fit,
-      clearSelection: () => setSelection([]),
+      clearSelection: () => selectItems([]),
     }
 
     const isTyping = (event: Event) => {
@@ -1962,11 +2060,12 @@ export function App() {
           removePoints()
           return
         }
-        if (event.target instanceof Element && event.target.closest('.timeline-editor')) return
         if (selectingPixels.current || deletingPixels.current) return
-        const area = pixelSelectionRef.current
+        const target = event.target instanceof Element ? event.target : null
+        const panel = target?.closest('.timeline-editor') ? 'timeline' : target?.closest('.properties-list') ? 'layers' : undefined
+        const area = panel ? null : pixelSelectionRef.current
         if (area) void deletePixels(area)
-        else api.removeSelected()
+        else void api.removeSelected(false, panel)
         return
       }
       if (event.key === 'Escape') {
@@ -2129,12 +2228,16 @@ export function App() {
       window.removeEventListener('dragover', preventFileNavigation)
       window.removeEventListener('drop', preventFileNavigation)
     }
-  }, [addMedia, afterSave, folder.filePath, clearPixelSelection, deletePixels, fit, mediaUrls, mergeSelectedLayers, nudgeSelection, openingRef, pasteLayer, pasteObjects, pruneMedia, readDocument, redo, removePoints, removeSelected, stepLayerOrder, targetCanvas, tool, trackSelection.size, undo, zoomReset])
+  }, [addMedia, afterSave, folder.filePath, clearPixelSelection, deletePixels, fit, mediaUrls, mergeSelectedLayers, nudgeSelection, openingRef, pasteLayer, pasteObjects, pruneMedia, readDocument, redo, removePoints, removeSelected, stepLayerOrder, targetCanvas, tool, trackSelection.size, undo, zoomReset, selectItems])
 
   const menuLayer = layers.find(({ id, locked }) => !locked && id === layerMenu?.id)
   const selectedItem = layers.find((layer) => layer.id === selectedLayerId) ??
     canvases.find((canvas) => canvas.id === selectedId)
   const selectedLayers = layers.filter((layer) => selection.includes(layer.id))
+  const selectedItems = selection.flatMap((id) => {
+    const item = layers.find((layer) => layer.id === id) ?? canvases.find((canvas) => canvas.id === id)
+    return item ? [item] : []
+  })
   const timelineCanvas = canvases.find(({ id }) => id === timelineId)
   const timelineHasVideo = Boolean(timelineId && layers.some((layer) =>
     layer.canvasId === timelineId && layer.kind === 'video' && mediaUrls[layer.mediaId ?? layer.id]))
@@ -2143,6 +2246,7 @@ export function App() {
     const { id, name, kind, hidden, tracking } = layer
     const lane = !layer.locked && !hidden && tracking?.samples.length ? {
       layerId: id, track: tracking, selection: trackSelection.get(id),
+      multiple: trackSelection.size > 1 || (trackSelection.get(id)?.times.size ?? 0) > 1,
       onSelect: (hits: TrackSelection, additive: boolean) => {
         selectItems(additive ? [...new Set([...selection, id])] : [id])
         selectPoints(hits, additive)
@@ -2276,28 +2380,32 @@ export function App() {
         onWeight={setWeight}
         onText={saveText}
         onTextPreview={setTextPreview}
-        keyActive={Boolean(track && keyOwner && activeKey === selectedLayerId)}
-        timelineOpen={Boolean(selectedLayerId && timelines.includes(selectedLayerId))}
-        onTimeline={(id) => setTimelines((current) => current.includes(id)
-          ? current.filter((layer) => layer !== id) : [...current, id])}
-        selectedLayers={selectedLayers}
+        keyMode={keyOwner ? activeKey : undefined}
+        neighbors={keyOwner ? neighbors : {}}
+        onJump={(time) => seekKey.current?.(time)}
+        timelineOpen={timelineLayers.every(({ id }) => timelines.includes(id))}
+        onTimeline={(ids) => setTimelines((current) => ids.every((id) => current.includes(id))
+          ? current.filter((id) => !ids.includes(id)) : [...new Set([...current, ...ids])])}
+        selectedItems={selectedItems}
         canvasLayers={activeViewCanvasId ? layers.filter(({ canvasId }) => canvasId === activeViewCanvasId) : []}
         onLock={setLock}
         onVisibility={setVisibility}
         onHoverLayer={setHoveredLayer}
         onSelectLayers={selectItems}
+        onOrder={reorder}
         sourceFps={sourceFps}
-        selectionCount={selection.length}
-        onExport={(item) => exportPng(item, { canvases, layers }, { mediaUrls, viewport: viewportRef.current })}
+        onExport={(items) => exportPng(items, { canvases, layers }, { mediaUrls, viewport: viewportRef.current })}
         onAddVariant={addCanvasVariant}
         onSelectVariant={selectCanvasVariant}
         onRenameVariant={renameCanvasVariant}
-        onBlurChange={(id, blur) => updateElement(id, { blur })}
+        onBlurChange={(ids, blur) => {
+          const apply = <T extends CanvasItem | LayerItem>(item: T) => ids.includes(item.id) ? { ...item, blur } : item
+          commitDoc((doc) => ({ canvases: doc.canvases.map(apply), layers: doc.layers.map(apply) }))
+        }}
         onPreviewBlur={previewBlur}
         onTrack={runTracking}
         onTracking={setLayerTracking}
-        onAnimation={toggleAnimation}
-        onKey={(id) => toggleAnimation(id, true)}
+        onKey={cycleKeys}
         onTrackingSettings={setTrackingSettings}
         trackingProgress={trackingProgress}
       />
@@ -2308,7 +2416,12 @@ export function App() {
           <div className="delete-heading">
             <strong id="delete-title">{strings.deleteTitle}{deletion.count > 1 ? ` (${deletion.count})` : ''}</strong>
             <button type="button" className="delete-close" aria-label={strings.cancel}
-              onClick={() => deletion.resolve('cancel')}>×</button>
+              onClick={() => deletion.resolve('cancel')}>
+              <svg width="14" height="14" viewBox="0 0 14 14" stroke="currentColor"
+                strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+                <path d="M3 3l8 8M11 3l-8 8" />
+              </svg>
+            </button>
           </div>
           {deletion.shared && <div className="delete-detail">{strings.deleteShared}</div>}
           <div className="delete-actions">

@@ -1,7 +1,7 @@
 import { ColorButton } from '../picker/ColorPicker'
 import { fontFamily, fontWeight, systemFonts, textFrame, textStyle, type TextEdit } from '../text'
 import { ChoiceMenu } from './BlendMenu'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
 import { clamp } from '../geometry'
 import { canvasVariantChoices } from '../canvasVariants'
 import { LayerRasterError } from '../layerRaster'
@@ -14,13 +14,13 @@ import { NameField } from './NameField'
 import { ScrubSlider } from './ScrubSlider'
 
 type Props = {
-  selectionCount: number
-  selectedLayers: LayerItem[]
+  selectedItems: (CanvasItem | LayerItem)[]
   canvasLayers: LayerItem[]
   onLock: (ids: string[], locked: boolean) => void
   onVisibility: (ids: string[], visible: boolean) => void
   onHoverLayer: (id?: string) => void
   onSelectLayers: (ids: string[]) => void
+  onOrder: (rows: LayerItem[]) => void
   item: CanvasItem | LayerItem | undefined
   colorPreview?: ColorPreview
   onColorPreview: (preview?: ColorPreview) => void
@@ -28,18 +28,19 @@ type Props = {
   onTextPreview: (layer?: LayerItem) => void
   onPaint: (id: string, paint: Paint, color: string) => void
   onWeight: (id: string, value: number | null, preview: boolean) => void
-  onExport: (item: CanvasItem | LayerItem) => Promise<number>
+  onExport: (items: (CanvasItem | LayerItem)[]) => Promise<number>
   timelineOpen: boolean
-  keyActive: boolean
-  onTimeline: (layerId: string) => void
+  keyMode?: 'linear' | 'both'
+  neighbors: { previous?: number; next?: number }
+  onJump: (time: number) => void
+  onTimeline: (ids: string[]) => void
   onAddVariant: (canvasId: string) => void
   onSelectVariant: (canvasId: string, variantId?: string) => void
   onRenameVariant: (canvasId: string, variantId: string | undefined, name: string) => void
-  onBlurChange: (id: string, blur: number | undefined) => void
-  onPreviewBlur: (id: string, blur: number | null) => void
+  onBlurChange: (ids: string[], blur: number | undefined) => void
+  onPreviewBlur: (ids: string[], blur: number | null) => void
   onTrack: (ids: string[]) => void
-  onAnimation: (id: string) => void
-  onKey: (id: string) => void
+  onKey: (ids: string[]) => void
   onTracking: (ids: string[], action: 'enable' | 'remove' | 'cancel') => void
   onTrackingSettings: (ids: string[], patch: TrackingSettings) => void
   trackingProgress?: number
@@ -57,10 +58,15 @@ function savedWidth() {
 }
 
 export function PropertiesPanel({
-  item, selectionCount, selectedLayers, canvasLayers, onLock, onVisibility, onHoverLayer, onSelectLayers, colorPreview, onColorPreview, onText, onTextPreview, onPaint, onWeight, onExport, timelineOpen, keyActive, onTimeline, onAddVariant, onSelectVariant, onRenameVariant,
-  onBlurChange, onPreviewBlur, onTrack, onAnimation, onKey, onTracking, onTrackingSettings, trackingProgress, sourceFps,
+  item, selectedItems, canvasLayers, onOrder, onLock, onVisibility, onHoverLayer, onSelectLayers, colorPreview, onColorPreview, onText, onTextPreview, onPaint, onWeight, onExport, timelineOpen, keyMode, neighbors, onJump, onTimeline, onAddVariant, onSelectVariant, onRenameVariant,
+  onBlurChange, onPreviewBlur, onTrack, onKey, onTracking, onTrackingSettings, trackingProgress, sourceFps,
 }: Props) {
   const trackingControls = { onTrack, onTracking, onTrackingSettings, trackingProgress, sourceFps }
+  const selectionCount = selectedItems.length
+  const items = selectedItems.filter((entry) => !entry.locked)
+  const ids = items.map(({ id }) => id)
+  const selectedLayers = items.filter((entry): entry is LayerItem => 'canvasId' in entry)
+  const timelineIds = selectedLayers.filter((entry) => entry.canvasId !== null).map(({ id }) => id)
   const layer = item && 'canvasId' in item ? item : undefined
   const trackingLayers = selectedLayers.filter(({ kind, locked }) => !locked && kind !== 'vector' && kind !== 'text')
   const canvas = item && !('canvasId' in item) ? item : undefined
@@ -73,16 +79,17 @@ export function PropertiesPanel({
   const divider = useRef<AbortController | null>(null)
   useEffect(() => () => divider.current?.abort(), [])
   const showLayers = canvasLayers.length > 0
-  const showSplit = showLayers && !layer?.locked
+  const showSplit = showLayers && items.length > 0
   const drag = useRef<{ x: number; width: number; current: number } | null>(null)
   const limit = () => Math.min(MAX_WIDTH, Math.floor(window.innerWidth * .45))
   const width = Math.min(preferredWidth, Math.max(MIN_WIDTH, limit()))
   const [exporting, setExporting] = useState(false)
   const [result, setResult] = useState<{ id: string; message: string; error?: boolean }>()
-  const exportResult = result?.id === item?.id ? result : undefined
+  const exportId = ids.join(",")
+  const exportResult = result?.id === exportId ? result : undefined
   const exportLabel = exporting ? strings.exportingPng : canvas?.variants?.length ? strings.exportVariantsPng : strings.exportPng
 
-  if (canvas?.locked || (!item && selectionCount < 2) || (layer?.locked && !canvasLayers.length)) return null
+  if (!items.length && !showLayers) return null
 
   function resizeSplit(position: number, height: number) {
     const minimum = Math.min(50, 8000 / height)
@@ -92,16 +99,16 @@ export function PropertiesPanel({
   }
 
   async function exportSelection() {
-    if (!item || exporting) return
+    if (!items.length || exporting) return
     setExporting(true)
     setResult(undefined)
     try {
-      const count = await onExport(item)
-      setResult({ id: item.id, message: count > 1 ? strings.exportVariantsSaved(count) : strings.exportSaved })
+      const count = await onExport(items)
+      setResult({ id: exportId, message: count > 1 ? strings.exportVariantsSaved(count) : strings.exportSaved })
     } catch (error) {
       if (!(error instanceof DOMException && error.name === 'AbortError')) {
         const message = error instanceof LayerRasterError ? error.message : strings.exportFailed
-        setResult({ id: item.id, message, error: true })
+        setResult({ id: exportId, message, error: true })
       }
     } finally {
       setExporting(false)
@@ -137,17 +144,10 @@ export function PropertiesPanel({
           setWidth(next)
           localStorage.setItem(WIDTH_KEY, String(next))
         }} />
-      {!layer?.locked && <div className="properties-content">
-        {selectionCount > 1 ? (
-          <>
-            <p className="empty-side">{strings.selectionCount(selectionCount)}</p>
-            {trackingLayers.length > 0 && <div className="property-fields">
-              <TrackingControls layers={trackingLayers} {...trackingControls} />
-            </div>}
-          </>
-        ) : item ? (
-          <>
-            <div className="property-fields" key={item.id}>
+      {items.length > 0 && <div className="properties-content">
+        {selectionCount > 1 && <p className="empty-side">{strings.selectionCount(selectionCount)}</p>}
+        <div className="property-fields" key={exportId}>
+          {selectionCount === 1 && <>
               {canvas && (
                 <VariantChips
                   canvas={canvas}
@@ -180,30 +180,40 @@ export function PropertiesPanel({
               })}
               {layer?.text && <TextFields layer={layer} onText={onText} onTextPreview={onTextPreview} onColorPreview={onColorPreview}
                 preview={colorPreview?.id === layer.id ? colorPreview.color : undefined} />}
-              <div className="blur-field">
-                <ScrubSlider
-                  label={strings.blur}
-                  value={item.blur ?? 0}
-                  maximum={Math.max(100, item.blur ?? 0)}
-                  onPreview={(value) => onPreviewBlur(item.id, value)}
-                  onCommit={(value) => onBlurChange(item.id, value || undefined)}
-                />
-                <span className="blur-label" aria-hidden="true">{strings.blur}</span>
-              </div>
-              {layer && (
-                <button type="button" className="property-button animation-button" aria-pressed={Boolean(layer.tracking?.recording)}
-                  disabled={trackingProgress !== undefined} onClick={() => onAnimation(layer.id)}>{strings.animation}</button>
-              )}
-              {layer && layer.kind !== 'vector' && layer.kind !== 'text' && <TrackingControls layers={[layer]} {...trackingControls} />}
-              {layer && layer.canvasId !== null && (
+          </>}
+          <div className="blur-field">
+            <ScrubSlider
+              label={strings.blur}
+              value={items.at(-1)?.blur ?? 0}
+              mixed={items.some((entry) => (entry.blur ?? 0) !== (items[0].blur ?? 0))}
+              maximum={Math.max(100, ...items.map((entry) => entry.blur ?? 0))}
+              onPreview={(value) => onPreviewBlur(ids, value)}
+              onCommit={(value) => onBlurChange(ids, value || undefined)}
+            />
+            <span className="blur-label" aria-hidden="true">{strings.blur}</span>
+          </div>
+          {trackingLayers.length > 0 && <TrackingControls layers={trackingLayers} {...trackingControls} />}
+          {timelineIds.length > 0 && (
                 <div className="timeline-button" data-open={timelineOpen || undefined}>
-                  <button type="button" aria-pressed={timelineOpen} onClick={() => onTimeline(layer.id)}>{strings.timeline}</button>
-                  <button type="button" className="timeline-key" data-active={keyActive || undefined} aria-label={strings.addKey}
-                    disabled={trackingProgress !== undefined} onClick={() => onKey(layer.id)}>
+                  <button type="button" aria-pressed={timelineOpen} onClick={() => onTimeline(timelineIds)}>{strings.timeline}</button>
+                  {neighbors.previous !== undefined && <button type="button" className="timeline-arrow"
+                    aria-label={strings.previousKey} onClick={() => onJump(neighbors.previous!)}>
+                    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                      <path d="M8 2 4 6l4 4" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                    </svg>
+                  </button>}
+                  <button type="button" className="timeline-key" data-active={keyMode} aria-label={keyMode === 'both' ? strings.removeKey : keyMode ? strings.smoothKey : strings.addKey}
+                    disabled={trackingProgress !== undefined} onClick={() => onKey(timelineIds)}>
                     <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-                      <path d="M7 1.5 12.5 7 7 12.5 1.5 7Z" fill="currentColor" />
+                      <path d={keyMode === 'both' ? 'M1 2H13L8.5 7 13 12H1L5.5 7Z' : 'M7 1.5 12.5 7 7 12.5 1.5 7Z'} fill="currentColor" />
                     </svg>
                   </button>
+                  {neighbors.next !== undefined && <button type="button" className="timeline-arrow"
+                    aria-label={strings.nextKey} onClick={() => onJump(neighbors.next!)}>
+                    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                      <path d="m4 2 4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                    </svg>
+                  </button>}
                 </div>
               )}
               <div className="property-export">
@@ -216,9 +226,7 @@ export function PropertiesPanel({
                 </button>
                 {exportResult && <p role={exportResult.error ? 'alert' : 'status'}>{exportResult.message}</p>}
               </div>
-            </div>
-          </>
-        ) : null}
+        </div>
       </div>}
       {showSplit && <div className="properties-divider" role="separator" aria-orientation="horizontal"
         aria-label={strings.layers} aria-valuenow={Math.round(split)} tabIndex={0}
@@ -251,26 +259,103 @@ export function PropertiesPanel({
         }} />}
       {showLayers && <LayerList key={canvasLayers[0].canvasId} layers={canvasLayers}
         selected={selectedLayers} primary={layer?.id} onSelect={onSelectLayers} onHover={onHoverLayer}
-        onLock={onLock} onVisibility={onVisibility} />}
+        onLock={onLock} onVisibility={onVisibility} onOrder={onOrder} />}
     </aside>
   )
 }
 
-function LayerList({ layers, selected, primary, onSelect, onHover, onLock, onVisibility }: Pick<Props, 'onLock' | 'onVisibility'> & {
+function LayerList({ layers, selected, primary, onSelect, onHover, onLock, onVisibility, onOrder }: Pick<Props, 'onLock' | 'onVisibility' | 'onOrder'> & {
   onHover: Props['onHoverLayer']
   layers: LayerItem[]
   selected: LayerItem[]
   primary?: string
   onSelect: Props['onSelectLayers']
 }) {
+  const list = useRef<HTMLDivElement>(null)
+  const drag = useRef<AbortController | null>(null)
+  const moved = useRef(false)
+  const [preview, setPreview] = useState<{ order: LayerItem[]; moving: Set<string>; top: number; height: number }>()
   const active = useRef<HTMLButtonElement>(null)
   const anchor = useRef<string | undefined>(undefined)
   const rows = layers.slice().reverse()
   const ids = new Set(selected.map(({ id }) => id))
-  useLayoutEffect(() => () => onHover(), [onHover])
+  useLayoutEffect(() => () => {
+    drag.current?.abort()
+    onHover()
+  }, [onHover])
   useLayoutEffect(() => {
     active.current?.scrollIntoView({ block: 'nearest' })
   }, [primary])
+
+  function start(event: PointerEvent<HTMLButtonElement>, id: string) {
+    if (event.button !== 0 || drag.current) return
+    moved.current = false
+    const panel = list.current!
+    const bounds = panel.getBoundingClientRect()
+    const height = event.currentTarget.offsetHeight
+    const startY = event.clientY
+    const pointer = event.pointerId
+    const moving = new Set(ids.has(id) ? rows.filter((row) => ids.has(row.id)).map((row) => row.id) : [id])
+    const block = rows.filter((row) => moving.has(row.id))
+    const rest = rows.filter((row) => !moving.has(row.id))
+    const offset = startY - event.currentTarget.getBoundingClientRect().top + block.findIndex((row) => row.id === id) * height
+    const controller = new AbortController()
+    drag.current = controller
+    const { signal } = controller
+    let y = startY
+    let order = rows
+    let frame = 0
+
+    function update() {
+      const top = clamp(y - bounds.top + panel.scrollTop - offset, 0, rest.length * height)
+      const index = Math.round(top / height)
+      order = [...rest.slice(0, index), ...block, ...rest.slice(index)]
+      setPreview({ order, moving, top, height })
+    }
+
+    function scroll() {
+      const step = y < bounds.top + 24 ? -6 : y > bounds.bottom - 24 ? 6 : 0
+      if (step) {
+        panel.scrollTop += step
+        update()
+      }
+      frame = requestAnimationFrame(scroll)
+    }
+
+    function finish(commit: boolean) {
+      controller.abort()
+      drag.current = null
+      cancelAnimationFrame(frame)
+      setPreview(undefined)
+      if (commit && moved.current) {
+        onOrder(order)
+        if (!ids.has(id)) onSelect([id])
+      }
+    }
+
+    signal.addEventListener('abort', () => cancelAnimationFrame(frame))
+    window.addEventListener('pointermove', (move) => {
+      if (move.pointerId !== pointer) return
+      y = move.clientY
+      if (!moved.current) {
+        if (Math.hypot(move.clientX - event.clientX, y - startY) < 4) return
+        moved.current = true
+        onHover()
+        frame = requestAnimationFrame(scroll)
+      }
+      update()
+    }, { signal })
+    window.addEventListener('pointerup', (up) => {
+      if (up.pointerId === pointer) finish(true)
+    }, { signal })
+    window.addEventListener('pointercancel', () => finish(false), { signal })
+    window.addEventListener('blur', () => finish(false), { signal })
+    window.addEventListener('keydown', (key) => {
+      if (key.key !== 'Escape') return
+      key.stopPropagation()
+      finish(false)
+    }, { signal, capture: true })
+  }
 
   function select(id: string, range: boolean, toggle: boolean) {
     const start = rows.findIndex((row) => row.id === (anchor.current && ids.has(anchor.current) ? anchor.current : primary))
@@ -298,13 +383,22 @@ function LayerList({ layers, selected, primary, onSelect, onHover, onLock, onVis
 
   return <section className="properties-layers" aria-label={strings.layers}>
     <h3>{strings.layers}</h3>
-    <div className="properties-list">
-      {rows.map(({ id, name, hidden, locked }) => (
-        <div key={id} className="properties-layer" data-selected={ids.has(id) || undefined}
-          data-hidden={hidden || undefined} onPointerEnter={(event) => { if (event.pointerType !== 'touch') onHover(id) }}
+    <div className="properties-list" ref={list} data-dragging={preview ? '' : undefined}>
+      {rows.map(({ id, name, hidden, locked }, index) => {
+        const moving = preview?.moving.has(id)
+        const target = preview?.order.findIndex((row) => row.id === id) ?? index
+        const first = preview?.order.findIndex((row) => preview.moving.has(row.id)) ?? 0
+        const shift = preview && (moving ? preview.top + (target - first - index) * preview.height : (target - index) * preview.height)
+        return (
+        <div key={id} className="properties-layer" data-moving={moving || undefined}
+          style={shift ? { translate: `0 ${shift}px` } : undefined} data-selected={ids.has(id) || undefined}
+          data-hidden={hidden || undefined} onPointerEnter={(event) => { if (!drag.current && event.pointerType !== 'touch') onHover(id) }}
           onPointerLeave={() => onHover()}>
           <button type="button" className="properties-name" ref={primary === id ? active : undefined}
-            aria-pressed={ids.has(id)} onClick={(event) => select(id, event.shiftKey, event.ctrlKey || event.metaKey)}>
+            aria-pressed={ids.has(id)} onPointerDown={(event) => start(event, id)}
+            onClick={(event) => {
+              if (!event.detail || !moved.current) select(id, event.shiftKey, event.ctrlKey || event.metaKey)
+            }}>
             {name}
           </button>
           <button type="button" aria-label={hidden ? strings.showLayer(name) : strings.hideLayer(name)}
@@ -316,7 +410,8 @@ function LayerList({ layers, selected, primary, onSelect, onHover, onLock, onVis
             <LockIcon locked={Boolean(locked)} />
           </button>
         </div>
-      ))}
+        )
+      })}
     </div>
   </section>
 }

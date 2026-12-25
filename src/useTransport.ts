@@ -52,7 +52,9 @@ export function useTransport(viewportRef: RefObject<HTMLDivElement | null>) {
       let nearest: HTMLElement | undefined
       let playing: HTMLElement | undefined
       let distance = FADE_DISTANCE
+      const bounds = viewport.getBoundingClientRect()
       for (const transport of viewport.querySelectorAll<HTMLElement>(`${TRANSPORT}:not([hidden])`)) {
+        if (!overlaps(transport.getBoundingClientRect(), bounds)) continue
         if (transport.matches(ACTIVE)) active = transport
         if (transport.hasAttribute('data-editing')) editing = transport
         if (transport.hasAttribute('data-playing')) playing = transport
@@ -83,7 +85,6 @@ export function useTransport(viewportRef: RefObject<HTMLDivElement | null>) {
           next.style.setProperty('--transport-opacity', value)
         }
       }
-      const bounds = viewport.getBoundingClientRect()
       const headings = [...viewport.querySelectorAll<HTMLElement>(HEADING)]
       const buckets: Heading[][] = []
       const pinnedIds = new Set(headings.flatMap((heading) => heading.matches(PINNED)

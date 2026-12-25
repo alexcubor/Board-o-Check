@@ -42,6 +42,12 @@ export function PlaybackReadout(props: Readout) {
 
 export function PlaybackTimeline({ time, duration, extent = duration, snapPoints, frame, frameCount, cached, frameError, onStep, onSeek, onScrubStart, onScrubEnd, hideReadout, onMenu }: Props) {
   const drag = useRef<number | null>(null)
+  function finish(event: PointerEvent<HTMLInputElement>) {
+    if (drag.current !== event.pointerId) return
+    drag.current = null
+    onScrubEnd?.()
+  }
+
   function scrub(event: PointerEvent<HTMLInputElement>) {
     const input = event.currentTarget
     const box = input.getBoundingClientRect()
@@ -75,50 +81,50 @@ export function PlaybackTimeline({ time, duration, extent = duration, snapPoints
   const percent = coverage >= duration - 0.000001 ? 100 : Math.floor(coverage / duration * 100)
   return (
     <>
-      <input
-        className={`playback-timeline${stops.length ? ' has-cache' : ''}`}
-        type="range"
-        min={0}
-        max={extent || 1}
-        step="any"
-        value={shown}
-        disabled={!duration}
-        aria-label={strings.videoTimeline}
-        aria-valuetext={frameLabel ? `${label} · ${frameLabel}` : label}
-        title={stops.length ? strings.videoCache(percent) : undefined}
-        style={{
+      <span className="playback-track" style={{
           '--playback-progress': `${duration ? shown / extent * 100 : 0}%`,
           '--playback-cache': stops.length ? `linear-gradient(to right, ${stops.join(', ')})` : undefined,
-        } as CSSProperties}
-        onContextMenu={onMenu}
-        onChange={(event) => onSeek(Math.min(duration, event.currentTarget.valueAsNumber))}
-        onKeyDown={(event) => {
-          if (event.altKey || event.ctrlKey || event.metaKey) return
-          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
-          event.preventDefault()
-          event.stopPropagation()
-          onStep(event.key === 'ArrowLeft' ? -1 : 1)
-        }}
-        onPointerDown={(event) => {
-          if (event.button !== 0) return
-          event.stopPropagation()
-          event.currentTarget.setPointerCapture(event.pointerId)
-          onScrubStart?.()
-          if (snapPoints) {
+        } as CSSProperties}>
+        <input
+          className={`playback-timeline${stops.length ? ' has-cache' : ''}`}
+          type="range"
+          min={0}
+          max={extent || 1}
+          step="any"
+          value={shown}
+          disabled={!duration}
+          aria-label={strings.videoTimeline}
+          aria-valuetext={frameLabel ? `${label} · ${frameLabel}` : label}
+          title={stops.length ? strings.videoCache(percent) : undefined}
+          onContextMenu={onMenu}
+          onChange={(event) => onSeek(Math.min(duration, event.currentTarget.valueAsNumber))}
+          onKeyDown={(event) => {
+            if (event.altKey || event.ctrlKey || event.metaKey) return
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
             event.preventDefault()
-            event.currentTarget.focus({ preventScroll: true })
+            event.stopPropagation()
+            onStep(event.key === 'ArrowLeft' ? -1 : 1)
+          }}
+          onPointerDown={(event) => {
+            if (event.button !== 0) return
+            event.stopPropagation()
+            event.currentTarget.setPointerCapture(event.pointerId)
             drag.current = event.pointerId
-            scrub(event)
-          }
-        }}
-        onPointerMove={(event) => {
-          if (drag.current === event.pointerId) scrub(event)
-        }}
-        onLostPointerCapture={() => {
-          drag.current = null
-          onScrubEnd?.()
-        }}
-      />
+            onScrubStart?.()
+            if (snapPoints) {
+              event.preventDefault()
+              event.currentTarget.focus({ preventScroll: true })
+              scrub(event)
+            }
+          }}
+          onPointerMove={(event) => {
+            if (snapPoints && drag.current === event.pointerId) scrub(event)
+          }}
+          onPointerUp={finish}
+          onPointerCancel={finish}
+          onLostPointerCapture={finish}
+        />
+      </span>
       {!hideReadout && <PlaybackReadout time={time} duration={duration} frame={frame} frameCount={frameCount} />}
       {frameError && <span className="playback-error" role="status">{strings.videoFrameError}</span>}
     </>

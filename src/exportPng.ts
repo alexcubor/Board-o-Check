@@ -1,6 +1,7 @@
 import { clipCorners, maskCorners, scaleRadius } from './corners'
 import { canvasVariantChoices, switchCanvasVariant } from './canvasVariants'
 import { fitLayerContent, layerRasterBox, layerUsesCoverFit, trackedBounds, type Bounds } from './geometry'
+import { motionOffset } from './motionKeys'
 import { strings } from './i18n'
 import { applyLayerMask, LayerRasterError, loadMedia, loadPixelMask, surface, type Media, type RasterSources } from './layerRaster'
 import type { BoardDocument, CanvasItem, LayerItem } from './types'
@@ -53,10 +54,10 @@ async function drawLayer(
 
 export function paintLayer(
   output: CanvasRenderingContext2D, layer: LayerItem, box: Bounds, cover: boolean,
-  media: Media, mask?: HTMLImageElement, isolated = false,
+  media: Media, mask?: HTMLImageElement, isolated = false, weight = 1,
 ) {
   output.save()
-  output.globalAlpha = layer.opacity ?? 1
+  output.globalAlpha = (layer.opacity ?? 1) * weight
   if (!isolated && layer.blendMode !== 'normal') output.globalCompositeOperation = layer.blendMode
   const strokes = layer.maskDisabled ? undefined : layer.eraseStrokes
   if (strokes?.length || mask) {
@@ -70,6 +71,48 @@ export function paintLayer(
     drawMedia(output, media, box, cover, layer)
   }
   output.restore()
+}
+
+export function paintMotion(
+  output: CanvasRenderingContext2D, layer: LayerItem, media: Media, mask: HTMLImageElement | undefined,
+  cover: boolean, time: number, exposure: number, scale: number, padding: number,
+) {
+  const at = (stamp: number) => {
+    const box = layer.tracking ? trackedBounds(layer, motionOffset(layer, stamp)) : layer
+    return {
+      x: box.x * scale + padding, y: box.y * scale + padding,
+      width: box.width * scale, height: box.height * scale,
+    }
+  }
+  const center = at(time)
+  const half = exposure / 2
+  const first = layer.tracking ? at(Math.max(0, time - half)) : center
+  const last = layer.tracking ? at(time + half) : center
+  const distance = Math.max(Math.abs(last.x - first.x), Math.abs(last.y - first.y),
+    Math.abs(last.x + last.width - first.x - first.width), Math.abs(last.y + last.height - first.y - first.height))
+  const margin = 3 * (layer.blur ?? 0)
+  const x = Math.max(0, Math.floor(Math.min(first.x, center.x, last.x) - margin))
+  const y = Math.max(0, Math.floor(Math.min(first.y, center.y, last.y) - margin))
+  const right = Math.min(output.canvas.width, Math.ceil(Math.max(first.x + first.width, center.x + center.width, last.x + last.width) + margin))
+  const bottom = Math.min(output.canvas.height, Math.ceil(Math.max(first.y + first.height, center.y + center.height, last.y + last.height) + margin))
+  if (right <= x || bottom <= y) return
+  if (distance < 0.5) {
+    paintLayer(output, layer, center, cover, media, mask)
+    return
+  }
+  const count = distance <= 3 ? 3 : distance <= 4 ? 4 : distance <= 8 ? 8 : distance <= 12 ? 12 : 16
+  const settings = { colorType: 'float16' }
+  const buffer = surface(right - x, bottom - y, settings as CanvasRenderingContext2DSettings)
+  buffer.globalCompositeOperation = 'lighter'
+  for (let i = 0; i < count; i++) {
+    const box = at(Math.max(0, time + exposure * ((i + 0.5) / count - 0.5)))
+    paintLayer(buffer, layer, { ...box, x: box.x - x, y: box.y - y }, cover, media, mask, true, 1 / count)
+  }
+  output.save()
+  if (layer.blendMode !== 'normal') output.globalCompositeOperation = layer.blendMode
+  output.drawImage(buffer.canvas, x, y)
+  output.restore()
+  buffer.canvas.width = 0
 }
 
 function visiblePosition(layer: LayerItem, source: RasterSources) {
@@ -95,13 +138,19 @@ export async function renderPng(item: CanvasItem | LayerItem, doc: BoardDocument
     const padding = Math.ceil(3 * (item.blur ?? 0))
     const content = padding ? surface(width + 2 * padding, height + 2 * padding) : output
     const owner = CSS.escape(item.id)
+    const transport = source.viewport?.querySelector<HTMLElement>(`.playback-transport[data-owner-id="${owner}"]`)
     const shown = source.viewport?.querySelector<HTMLElement>(
       `.frame-anchor[data-id="${owner}"] .frame-preview[data-frame-time]`,
-    )?.dataset.frameTime ?? source.viewport?.querySelector<HTMLElement>(
-      `.playback-transport[data-owner-id="${owner}"]`,
-    )?.dataset.playhead
+    )?.dataset.frameTime ?? transport?.dataset.playhead
     for (const layer of doc.layers) {
       if (layer.canvasId !== item.id || layer.hidden || !inRange(layer.videoRange, Number(shown ?? 0))) continue
+      if (layer.tracking && shown !== undefined) {
+        const media = await loadMedia(layer, source)
+        const mask = layer.maskDisabled ? undefined : await loadPixelMask(layer, source)
+        paintMotion(content, layer, media, mask, layerUsesCoverFit(layer, item), Number(shown),
+          Number(transport?.dataset.exposure ?? 1 / 60), 1, padding)
+        continue
+      }
       const { left, top, width, height } = layerRasterBox(visiblePosition(layer, source))
       await drawLayer(content, layer, { x: left + padding, y: top + padding, width, height },
         layerUsesCoverFit(layer, item), source, false)
@@ -191,10 +240,10 @@ function shortenFilename(name: string, maxBytes: number) {
   return new TextDecoder().decode(bytes.subarray(0, maxBytes), { stream: true }).trimEnd()
 }
 
-async function availableVariantFilename(directory: FileSystemDirectoryHandle, canvas: string, variant: string) {
+async function availableName(directory: FileSystemDirectoryHandle, canvas: string, variant?: string) {
   for (let index = 1; ; index++) {
     const extension = index === 1 ? '.png' : ` (${index}).png`
-    const suffix = ' ' + shortenFilename(variant, 210) + extension
+    const suffix = (variant ? ' ' + shortenFilename(variant, 210) : '') + extension
     const name = shortenFilename(canvas, 255 - filenameEncoder.encode(suffix).length) + suffix
     try {
       await directory.getFileHandle(name)
@@ -205,23 +254,33 @@ async function availableVariantFilename(directory: FileSystemDirectoryHandle, ca
   }
 }
 
-export async function exportPng(item: CanvasItem | LayerItem, doc: BoardDocument, source: RasterSources) {
-  const base = cleanFilename(item.name.trim().replace(/\.png$/i, '')) || strings.image
+export async function exportPng(items: (CanvasItem | LayerItem)[], doc: BoardDocument, source: RasterSources) {
   const pickers = window as ExportPickers
-  if (!('canvasId' in item) && item.variants?.length) {
+  const baseName = (item: CanvasItem | LayerItem) => cleanFilename(item.name.trim().replace(/\.png$/i, '')) || strings.image
+  const item = items[0]
+  if (items.length > 1 || (!('canvasId' in item) && item.variants?.length)) {
     if (!pickers.showDirectoryPicker) throw new PngExportError(strings.exportPickerUnavailable)
     const directory = await pickers.showDirectoryPicker({ id: 'board-export-variants', mode: 'readwrite' })
-    const variants = canvasVariantChoices(item)
     let saved = 0
-    for (const [index, variant] of variants.entries()) {
-      try {
-        const layers = switchCanvasVariant(doc.layers, item.id, variant.id)
-        const blob = await renderPng(item, { ...doc, layers }, source)
-        const name = await availableVariantFilename(directory, base, cleanFilename(variant.name) || strings.variantNumber(index + 1))
-        await writePng(await directory.getFileHandle(name, { create: true }), blob)
+    for (const entry of items) {
+      const base = baseName(entry)
+      if ('canvasId' in entry || !entry.variants?.length) {
+        const name = await availableName(directory, base)
+        await writePng(await directory.getFileHandle(name, { create: true }), await renderPng(entry, doc, source))
         saved++
-      } catch {
-        throw new PngExportError(strings.exportVariantFailed(saved, variants.length, variant.name))
+        continue
+      }
+      const variants = canvasVariantChoices(entry)
+      for (const [index, variant] of variants.entries()) {
+        try {
+          const layers = switchCanvasVariant(doc.layers, entry.id, variant.id)
+          const blob = await renderPng(entry, { ...doc, layers }, source)
+          const name = await availableName(directory, base, cleanFilename(variant.name) || strings.variantNumber(index + 1))
+          await writePng(await directory.getFileHandle(name, { create: true }), blob)
+          saved++
+        } catch {
+          throw new PngExportError(strings.exportVariantFailed(index, variants.length, variant.name))
+        }
       }
     }
     return saved
@@ -230,7 +289,7 @@ export async function exportPng(item: CanvasItem | LayerItem, doc: BoardDocument
   if (!pickers.showSaveFilePicker) throw new PngExportError(strings.exportPickerUnavailable)
   const file = await pickers.showSaveFilePicker({
     id: 'board-export',
-    suggestedName: base + '.png',
+    suggestedName: baseName(item) + '.png',
     types: [{ description: 'PNG', accept: { 'image/png': ['.png'] } }],
     excludeAcceptAllOption: true,
   })

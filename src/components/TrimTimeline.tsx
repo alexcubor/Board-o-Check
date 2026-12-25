@@ -1,10 +1,11 @@
-import { useRef, type CSSProperties, type PointerEvent, type ReactNode } from 'react'
+import { useEffect, useRef, type CSSProperties, type PointerEvent, type ReactNode } from 'react'
 import { strings } from '../i18n'
 import { frameIndex } from '../videoFrames'
 import type { TrimRange } from '../types'
 
 type Props = {
   duration: number
+  sourceLength?: number
   range: TrimRange
   frames: number[]
   children?: ReactNode
@@ -21,12 +22,13 @@ function stamp(time: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}.${String(Math.floor(time * 1000) % 1000).padStart(3, '0')}`
 }
 
-export function TrimTrack({ duration, range, frames, children, offset = 0, slipping, onSlip, onChange, onStart, onEnd }: Props) {
+export function TrimTrack({ duration, sourceLength = duration, range, frames, children, offset = 0, slipping, onSlip, onChange, onStart, onEnd }: Props) {
   const track = useRef<HTMLDivElement>(null)
-  const grab = useRef<number | null>(null)
+  const grab = useRef<AbortController | null>(null)
+  useEffect(() => () => grab.current?.abort(), [])
   const slip = useRef<{ x: number; offset: number } | null>(null)
   const lowLimit = Math.max(0, -offset)
-  const highLimit = Math.min(duration, duration - offset)
+  const highLimit = Math.min(duration, sourceLength - offset)
 
   function finish(commit: boolean) {
     if (!slip.current) return
@@ -61,13 +63,14 @@ export function TrimTrack({ duration, range, frames, children, offset = 0, slipp
     }
     value = Math.max(low, Math.min(high, value))
     const next: TrimRange = edge === 0 ? [value, range[1]] : [range[0], value]
-    if (next[edge] !== range[edge]) onChange(next, edge, commit)
+    if (grab.current || next[edge] !== range[edge]) onChange(next, edge, commit)
   }
 
   return (
     <div className="trim-track" data-slipping={slipping || undefined} ref={track} style={{
       '--trim-start': `${range[0] / duration * 100}%`,
       '--trim-end': `${range[1] / duration * 100}%`,
+      '--film-width': `${sourceLength / duration * 100}%`,
       '--film-shift': `${-offset / duration * 100}%`,
     } as CSSProperties}>
       {children && <div className="timeline-strip" aria-hidden="true">{children}</div>}
@@ -91,24 +94,30 @@ export function TrimTrack({ duration, range, frames, children, offset = 0, slipp
             if (event.button !== 0) return
             event.stopPropagation()
             const box = track.current!.getBoundingClientRect()
-            grab.current = event.clientX - (box.left + box.width * range[edge] / duration)
+            const offset = event.clientX - (box.left + box.width * range[edge] / duration)
+            const pointer = event.pointerId
+            const controller = new AbortController()
+            grab.current = controller
+            const { signal } = controller
             onStart()
-            event.currentTarget.setPointerCapture(event.pointerId)
-          }}
-          onPointerMove={(event) => {
-            if (grab.current === null || !event.currentTarget.hasPointerCapture(event.pointerId)) return
-            const box = track.current!.getBoundingClientRect()
-            if (box.width) move(edge, (event.clientX - box.left - grab.current) / box.width * duration)
-          }}
-          onPointerUp={() => {
-            if (grab.current === null) return
-            grab.current = null
-            onEnd(true)
-          }}
-          onLostPointerCapture={() => {
-            if (grab.current === null) return
-            grab.current = null
-            onEnd(false)
+            const update = (next: globalThis.PointerEvent) => {
+              if (next.pointerId !== pointer) return
+              const bounds = track.current!.getBoundingClientRect()
+              if (bounds.width) move(edge, (next.clientX - bounds.left - offset) / bounds.width * duration)
+            }
+            const finish = (commit: boolean) => {
+              controller.abort()
+              grab.current = null
+              onEnd(commit)
+            }
+            window.addEventListener('pointermove', update, { signal })
+            window.addEventListener('pointerup', (next) => {
+              if (next.pointerId !== pointer) return
+              update(next)
+              finish(true)
+            }, { signal })
+            window.addEventListener('pointercancel', () => finish(false), { signal })
+            window.addEventListener('blur', () => finish(false), { signal })
           }}
           onKeyDown={(event) => {
             if (event.metaKey || event.ctrlKey || event.altKey) return

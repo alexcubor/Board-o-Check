@@ -10,6 +10,8 @@
   --accent-on-hi: #6d7ab4;
   --accent-ring: #9aa5d4;
   --selection-ring: #599fff;
+  --playhead: #df4855;
+  --progress: #bf3d49;
   --text: #ebebeb;
   --dim: #b3b3b3;
   --grid-dot: #363636;
@@ -59,8 +61,11 @@ button {
   cursor: pointer;
 }
 
-:is(input, textarea, select):focus {
+:focus {
   outline: none;
+}
+
+:is(input, textarea, select):focus {
   box-shadow: none;
 }
 
@@ -135,6 +140,26 @@ button {
   height: var(--tree-row);
   border-radius: 3px;
   color: var(--text);
+}
+
+.properties-list[data-dragging] .properties-layer {
+  transition: translate 150ms ease-out;
+}
+
+.properties-list[data-dragging] .properties-layer[data-moving] {
+  position: relative;
+  z-index: 1;
+  transition: none;
+  background: var(--accent-hi);
+}
+
+.properties-list[data-dragging],
+.properties-list[data-dragging] button {
+  cursor: grabbing;
+}
+
+.properties-name {
+  touch-action: none;
 }
 
 .properties-layer button {
@@ -785,10 +810,6 @@ button {
   pointer-events: none;
 }
 
-.tool-bar button:focus-visible {
-  outline-offset: -2px;
-}
-
 .tool-bar button:hover {
   background: var(--widget-hi);
 }
@@ -1122,8 +1143,7 @@ button {
   text-align: left;
 }
 
-.board-context-menu button:hover,
-.board-context-menu button:focus-visible {
+.board-context-menu button:hover {
   background: var(--accent);
 }
 
@@ -1592,26 +1612,14 @@ button {
   background: var(--panel);
 }
 
-.timeline-ruler > .playback-timeline,
+.timeline-ruler > .playback-track,
 .timeline-ticks {
   grid-area: 1 / 1;
 }
 
-.timeline-ruler > .playback-timeline {
+.timeline-ruler > .playback-track {
   width: calc(100% + var(--thumb-size));
   margin-inline: calc(var(--thumb-size) / -2);
-}
-
-.timeline-ruler > .playback-timeline::-webkit-slider-runnable-track {
-  background-size: calc(100% - var(--thumb-size)) 100%;
-  background-position: center;
-  background-repeat: no-repeat;
-}
-
-.timeline-ruler > .playback-timeline::-moz-range-track {
-  background-size: calc(100% - var(--thumb-size)) 100%;
-  background-position: center;
-  background-repeat: no-repeat;
 }
 
 .timeline-ruler > .playback-error {
@@ -1729,6 +1737,11 @@ button {
   margin-inline: var(--timeline-inset);
 }
 
+.timeline-film,
+.timeline-content .motion-lane {
+  translate: var(--clip-shift, 0) 0;
+}
+
 .timeline-film {
   padding-block: 1px;
 }
@@ -1740,6 +1753,19 @@ button {
   align-items: center;
 }
 
+.timeline-clip .trim-handle {
+  width: 10px;
+  opacity: 0;
+}
+
+.timeline-row[data-selected] .trim-track:not([data-slipping]) .trim-keep {
+  cursor: grab;
+}
+
+.timeline-row[data-selected] .trim-track:not([data-slipping]) .trim-keep:active {
+  cursor: grabbing;
+}
+
 .timeline-clip .trim-track {
   min-width: 0;
   height: 100%;
@@ -1749,7 +1775,7 @@ button {
 .timeline-thumbnails {
   position: absolute;
   inset: 0;
-  width: 100%;
+  width: var(--film-width, 100%);
   height: 100%;
   translate: var(--film-shift) 0;
 }
@@ -1776,10 +1802,6 @@ button {
   outline: 1px dashed var(--text);
   outline-offset: -2px;
   cursor: ew-resize;
-}
-
-.timeline-clip .trim-handle {
-  width: 7px;
 }
 
 .timeline-row[data-hidden] .timeline-clip {
@@ -1819,17 +1841,12 @@ button {
   top: 50%;
 }
 
-.timeline-ruler > .timeline-cursor span {
-  opacity: 1;
-}
-
 .timeline-cursor span {
   position: absolute;
   translate: -50% 0;
   inset-block: 0;
   width: 2px;
-  background: var(--accent-ring);
-  opacity: .65;
+  background: var(--playhead);
 }
 
 .timeline-empty {
@@ -1842,15 +1859,6 @@ button {
   position: relative;
   height: 16px;
   margin-inline: var(--timeline-inset);
-}
-
-.motion-link {
-  position: absolute;
-  top: 50%;
-  height: 1px;
-  background: var(--accent-ring);
-  opacity: .5;
-  pointer-events: none;
 }
 
 .motion-key {
@@ -1885,6 +1893,7 @@ button {
   opacity: 1;
 }
 
+.motion-key:focus-visible::after,
 .motion-key[data-selected]::after {
   background: var(--text);
 }
@@ -1934,25 +1943,39 @@ button {
   left: var(--trim-end);
 }
 
-.trim-handle:focus-visible {
-  outline: 1px solid var(--text);
-  outline-offset: 1px;
-}
-
 .playback-transport.is-docked > .playback-time {
   color: var(--text);
 }
 
-.playback-timeline {
+.playback-track {
   --track-height: 3px;
   --thumb-size: 9px;
   --cache-color: #686868;
-  --progress-tint: color-mix(in srgb, var(--accent-ring) 28%, transparent);
-  --track-fill: linear-gradient(to right, var(--progress-tint) var(--playback-progress), transparent var(--playback-progress)),
+  --track-fill: linear-gradient(to right, var(--progress) var(--playback-progress), transparent var(--playback-progress)),
     var(--playback-cache, linear-gradient(transparent, transparent)), var(--widget-hi);
+  position: relative;
   flex: 1;
   min-width: 0;
   height: 16px;
+}
+
+.playback-track::before {
+  content: "";
+  position: absolute;
+  inset-inline: calc(var(--thumb-size) / 2);
+  top: 50%;
+  translate: 0 -50%;
+  height: var(--track-height);
+  border-radius: 999px;
+  background: var(--track-fill);
+  pointer-events: none;
+}
+
+.playback-timeline {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
   margin: 0;
   appearance: none;
   background: transparent;
@@ -1964,15 +1987,14 @@ button {
   outline: none;
 }
 
-.playback-timeline:is(:hover, :active, :focus-visible) {
+.playback-track:has(.playback-timeline:is(:hover, :active, :focus-visible)) {
   --track-height: 5px;
   --thumb-size: 12px;
 }
 
 .playback-timeline::-webkit-slider-runnable-track {
   height: var(--track-height);
-  border-radius: 999px;
-  background: var(--track-fill);
+  background: transparent;
 }
 
 .playback-timeline::-webkit-slider-thumb {
@@ -1982,13 +2004,12 @@ button {
   border: 0;
   border-radius: 50%;
   appearance: none;
-  background: var(--accent-ring);
+  background: var(--playhead);
 }
 
 .playback-timeline::-moz-range-track {
   height: var(--track-height);
-  border-radius: 999px;
-  background: var(--track-fill);
+  background: transparent;
 }
 
 .playback-timeline::-moz-range-progress {
@@ -2000,7 +2021,7 @@ button {
   height: var(--thumb-size);
   border: 0;
   border-radius: 50%;
-  background: var(--accent-ring);
+  background: var(--playhead);
 }
 
 .playback-time {
@@ -2207,7 +2228,6 @@ button {
   padding: 0;
 }
 
-.animation-button,
 .timeline-button {
   height: var(--tree-row);
 }
@@ -2232,11 +2252,39 @@ button {
   padding: 0 7px;
 }
 
+.timeline-arrow {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  padding: 0;
+  opacity: 0.65;
+}
+
+.timeline-arrow:has(+ .timeline-key) svg {
+  translate: 9px 0;
+}
+
+.timeline-key + .timeline-arrow {
+  width: 15px;
+}
+
+.timeline-key + .timeline-arrow svg {
+  translate: -6.5px 0;
+}
+
+.timeline-arrow:hover {
+  opacity: 1;
+}
+
 .timeline-key {
   display: grid;
   place-items: center;
   width: var(--tree-row);
   opacity: 0.65;
+}
+
+.timeline-key:last-child {
+  margin-right: 15px;
 }
 
 .timeline-key:hover {
@@ -2252,7 +2300,6 @@ button {
   background: var(--widget-hi);
 }
 
-.animation-button[aria-pressed='true'],
 .timeline-button[data-open] {
   background: var(--accent);
 }
@@ -2370,7 +2417,6 @@ button {
   text-align: left;
 }
 
-.blend-options button:focus-visible,
 .blend-options button:hover {
   background: var(--accent);
 }
@@ -2926,7 +2972,8 @@ button {
 }
 
 .delete-heading {
-  justify-content: space-between;
+  min-height: 26px;
+  padding-right: 24px;
 }
 
 .delete-panel button {
@@ -2941,11 +2988,14 @@ button {
 }
 
 .delete-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: grid;
+  place-items: center;
   width: 26px;
   height: 26px;
   padding: 0;
-  font-size: 19px;
-  line-height: 1;
 }
 
 .delete-detail {
@@ -2973,4 +3023,32 @@ button {
 
 .delete-actions button:last-child {
   color: #ff9a94;
+}
+
+:is(button, a, select, input:not([type="range"]), textarea:not(.text-editor), [role="button"], [role="slider"]):not(.motion-key):focus-visible {
+  background-image: linear-gradient(rgb(255 255 255 / 8%) 0 0);
+  box-shadow: none;
+  opacity: 1;
+}
+
+.properties-layer .properties-name:focus-visible {
+  border-radius: 3px;
+}
+
+.properties-resize:focus-visible {
+  border-color: var(--dim);
+}
+
+.properties-divider:focus-visible {
+  background-color: var(--dim);
+}
+
+input[type="range"]:focus-visible::-webkit-slider-thumb {
+  filter: brightness(1.15);
+  box-shadow: none;
+}
+
+input[type="range"]:focus-visible::-moz-range-thumb {
+  filter: brightness(1.15);
+  box-shadow: none;
 }

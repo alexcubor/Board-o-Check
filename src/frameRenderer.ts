@@ -1,11 +1,10 @@
 import type { InputVideoTrack, VideoSample, VideoSampleSink } from 'mediabunny'
 import { clipCorners, scaleRadius } from './corners'
-import { paintLayer } from './exportPng'
-import { layerUsesCoverFit, trackedBounds, type Bounds } from './geometry'
+import { paintMotion } from './exportPng'
+import { layerUsesCoverFit, type Bounds } from './geometry'
 import { loadMedia, loadPixelMask, surface, type Media } from './layerRaster'
-import { motionOffset } from './motionKeys'
 import type { CanvasItem, LayerItem, Radius } from './types'
-import { frameIndex, inRange } from './videoFrames'
+import { exposure, frameIndex, inRange } from './videoFrames'
 
 export type CanvasScene = {
   canvas: CanvasItem
@@ -44,7 +43,7 @@ export async function makeRenderer(
     entries.push({ layer, mask, decoder: { sink: new VideoSampleSink(track), times, raster: surface(1, 1) } })
   }
 
-  async function draw(times: number[], write: (index: number) => void | Promise<void>) {
+  async function draw(times: number[], write: (index: number) => void | Promise<void>, timeline = times) {
     const streams = entries.map((entry) => {
       if ('media' in entry) return null
       const { decoder } = entry
@@ -85,12 +84,6 @@ export async function makeRenderer(
               sample.close()
             }
           }
-          const tracking = layer.tracking
-          const box = tracking ? trackedBounds(layer,
-            motionOffset(layer, time)) : layer
-          const margin = 3 * (layer.blur ?? 0)
-          if (box.x - margin >= canvas.width || box.y - margin >= canvas.height ||
-            box.x + box.width + margin <= 0 || box.y + box.height + margin <= 0) continue
           const clip = clips?.get(layer.id)
           if (clip) {
             content.save()
@@ -99,10 +92,8 @@ export async function makeRenderer(
               width: clip.width * scale, height: clip.height * scale,
             }, scaleRadius(clip.radius, scale))
           }
-          paintLayer(content, { ...layer, blur: (layer.blur ?? 0) * scale }, {
-            x: box.x * scale + padding, y: box.y * scale + padding,
-            width: box.width * scale, height: box.height * scale,
-          }, layerUsesCoverFit(layer, canvas), media, mask)
+          paintMotion(content, { ...layer, blur: (layer.blur ?? 0) * scale }, media, mask,
+            layerUsesCoverFit(layer, canvas), time, exposure(timeline, time), scale, padding)
           if (clip) content.restore()
         }
         if (padding) {

@@ -64,20 +64,6 @@ export function ToolBar({ tool, size, softness, opacity, onTool, onSize, onSoftn
             <path d="M4 1.5h1v13H4zm7 0h1v13h-1zM1.5 4h13v1h-13zm0 7h13v1h-13z" />
           </svg>
         </button>
-        <button type="button" aria-label={strings.pen} aria-keyshortcuts="P"
-          aria-pressed={tool === 'pen'} onClick={() => onTool('pen')}>
-          <svg viewBox="0 0 16 16" aria-hidden="true">
-            <path style={{ fill: 'none' }} stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round"
-              d="m2 14 2.4-7.5 5.3-3.1 2.9 2.9-3.1 5.3L2 14Zm0 0 4.1-4.1M9.7 3.4l1.5-1.6 3 3-1.6 1.5" />
-            <circle cx="7" cy="9" r="1" />
-          </svg>
-        </button>
-        <button type="button" {...shortcut('text', strings.textTool)}
-          aria-pressed={tool === 'text'} onClick={() => onTool('text')}>
-          <svg viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M2 2h12v3h-1V3.5H9v9H11V14H5v-1.5h2v-9H3V5H2z" />
-          </svg>
-        </button>
         <button type="button" {...shortcut('smart-select', strings.smartSelect)}
           aria-pressed={tool === 'smart-select'} onClick={() => onTool('smart-select')}>
           <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -96,6 +82,20 @@ export function ToolBar({ tool, size, softness, opacity, onTool, onSize, onSoftn
           aria-pressed={tool === 'liquify'} onClick={() => onTool('liquify')}>
           <svg viewBox="0 0 16 16" aria-hidden="true">
             <path d="M2 3.8c2.4 0 3-2.6 6-2.6 2.4 0 3.1 2.2 6 2.2v1.6c-3.5 0-4.1-2.2-6-2.2-2.2 0-2.7 2.6-6 2.6zm0 4c2.4 0 3-2.6 6-2.6 2.4 0 3.1 2.2 6 2.2V9c-3.5 0-4.1-2.2-6-2.2-2.2 0-2.7 2.6-6 2.6zm0 4c2.4 0 3-2.6 6-2.6 2.4 0 3.1 2.2 6 2.2V13c-3.5 0-4.1-2.2-6-2.2-2.2 0-2.7 2.6-6 2.6z" />
+          </svg>
+        </button>
+        <button type="button" aria-label={strings.pen} aria-keyshortcuts="P"
+          aria-pressed={tool === 'pen'} onClick={() => onTool('pen')}>
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path style={{ fill: 'none' }} stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round"
+              d="m2 14 2.4-7.5 5.3-3.1 2.9 2.9-3.1 5.3L2 14Zm0 0 4.1-4.1M9.7 3.4l1.5-1.6 3 3-1.6 1.5" />
+            <circle cx="7" cy="9" r="1" />
+          </svg>
+        </button>
+        <button type="button" {...shortcut('text', strings.textTool)}
+          aria-pressed={tool === 'text'} onClick={() => onTool('text')}>
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M2 2h12v3h-1V3.5H9v9H11V14H5v-1.5h2v-9H3V5H2z" />
           </svg>
         </button>
       </div>

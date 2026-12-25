@@ -8,13 +8,12 @@ type ShortcutHintsProps = {
   parentLocked: boolean
   erasing: boolean
   maskBrush: boolean
-  tracking: boolean
   radius: boolean
   pen: 'pen' | 'drawing' | 'editing' | null
   cropping: boolean
 }
 
-export function ShortcutHints({ gesture, parentLocked, erasing, maskBrush, tracking, radius, pen, cropping }: ShortcutHintsProps) {
+export function ShortcutHints({ gesture, parentLocked, erasing, maskBrush, radius, pen, cropping }: ShortcutHintsProps) {
   const mac = /Mac|iPhone|iPad/.test(navigator.platform)
   const command = mac ? '⌘' : 'Ctrl'
   let hints: Hint[]
@@ -61,12 +60,6 @@ export function ShortcutHints({ gesture, parentLocked, erasing, maskBrush, track
     ]
   } else {
     hints = []
-    if (tracking) {
-      hints.push(
-        { key: command, label: strings.selectTrackPoints },
-        { key: 'Delete', label: strings.deleteTrackPoints },
-      )
-    }
     if (radius) hints.push({ key: mac ? '⌥' : 'Alt', label: strings.roundCorner, context: 'radius' })
     if (!hints.length) return null
   }

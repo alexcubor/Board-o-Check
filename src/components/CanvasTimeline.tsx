@@ -20,6 +20,7 @@ type Props = {
   controls?: ReactNode
   ranges?: Record<string, TrimRange>
   offsets?: Record<string, number>
+  onShift?: (id: string, delta: number) => void
   onSlip?: (id: string, offset: number) => void
   frameTimes?: Record<string, number[]>
   onTrimStart?: (id: string) => void
@@ -33,21 +34,23 @@ type Props = {
 }
 
 type Bounds = { left: number; top: number; right: number; bottom: number }
-type Marquee = { pointer: number; start: Point; row?: string; rows: Set<string>; keys: TrackSelection; moved: boolean }
+type Marquee = { clip?: { id: string; min: number; width: number; delta: number }; pointer: number; start: Point; row?: string; rows: Set<string>; keys: TrackSelection; moved: boolean }
 
 function overlaps(a: Bounds, b: Bounds) {
   return a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top
 }
 
-export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges, offsets, frameTimes, onTrimStart, onTrim, onTrimEnd, onSlip, onRows, onSelect, onRename, onVisibility, onMute }: Props) {
+export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges, offsets, frameTimes, onTrimStart, onTrim, onTrimEnd, onSlip, onShift, onRows, onSelect, onRename, onVisibility, onMute }: Props) {
   const { duration, time } = playback ?? { duration: 0, time: 0 }
-  const extent = Math.max(duration, ...rows.map(({ id }) => lengths?.[id] ?? 0))
+  const extent = Math.max(duration, ...rows.map(({ id }) => (lengths?.[id] ?? 0) - Math.min(0, offsets?.[id] ?? 0)))
   const view = useRef<HTMLDivElement>(null)
   const names = useRef<HTMLDivElement>(null)
   const stage = useRef<HTMLDivElement>(null)
   const anchor = useRef<{ x: number; ratio: number } | undefined>(undefined)
   const drag = useRef<Marquee | null>(null)
   const [zoom, setZoom] = useState(1)
+  const [shift, setShift] = useState<{ id: string; delta: number }>()
+  const [preview, setPreview] = useState<Set<string>>()
   const [box, setBox] = useState<Bounds>()
   const [slipping, setSlipping] = useState<string>()
   const [editing, setEditing] = useState<string>()
@@ -65,16 +68,18 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
         'data-timeline-id': row.id,
         'data-tall': Boolean(row.video && length && row.lane && duration) || undefined,
         'data-hidden': row.hidden || undefined,
-        'data-selected': row.selected || undefined,
+        'data-selected': (preview ? preview.has(row.id) : row.selected) || undefined,
       },
     }
   })
-  const snapPoints = tracks.flatMap(({ id, video, length, lane }) => {
-    const edges = video && length ? ranges?.[id] ?? [0, length] : [0, duration]
-    if (!lane) return edges
+  const edges = tracks.flatMap(({ id, video, length }) =>
+    video && length ? ranges?.[id] ?? [0, length] : [0, duration])
+  const points = tracks.flatMap(({ id, lane }) => {
+    if (!lane) return []
     const rate = lane.track.version === 3 ? 1 : TRACKING_FPS
-    return [...edges, ...keyTimes(lane.track).map((stamp) => stamp / rate)]
-  }).filter((stamp) => stamp >= 0 && stamp <= duration)
+    return keyTimes(lane.track).map((stamp) => ({ id, time: stamp / rate }))
+  })
+  const snapPoints = [...edges, ...points.map(({ time }) => time)].filter((stamp) => stamp >= 0 && stamp <= duration)
   const position = (seconds: number) => extent > 0 ? Math.min(100, seconds / extent * 100) + '%' : '0%'
 
   useEffect(() => {
@@ -129,21 +134,34 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
     if (event.button !== 0 || drag.current || (event.target as Element).closest('button, input, .timeline-ruler')) return
     const additive = event.metaKey || event.ctrlKey || event.shiftKey
     const id = (event.target as Element).closest<HTMLElement>('[data-timeline-id]')?.dataset.timelineId
+    const row = rows.find((item) => item.id === id)
+    const strip = (event.target as Element).closest('.timeline-clip .trim-keep')
+    const width = stage.current?.querySelector('.timeline-ticks')?.getBoundingClientRect().width
+    const clip = row?.selected && strip && !additive && slipping !== id && width && onShift
+      ? { id: row.id, min: -Math.min(ranges?.[row.id]?.[0] ?? 0,
+        (row.lane?.track.samples[0]?.[0] ?? Infinity) / (row.lane?.track.version === 3 ? 1 : TRACKING_FPS)), width, delta: 0 }
+      : undefined
     const keys: TrackSelection = new Map()
     if (additive) {
       for (const { id, lane } of rows) {
         if (lane?.selection) keys.set(id, { ...lane.selection, times: new Set(lane.selection.times) })
       }
     }
-    drag.current = { pointer: event.pointerId, start: point(event), row: id, rows: new Set(additive ? selected : undefined), keys, moved: false }
+    drag.current = { clip, pointer: event.pointerId, start: point(event), row: id, rows: new Set(additive ? selected : undefined), keys, moved: false }
     event.currentTarget.focus({ preventScroll: true })
     event.currentTarget.setPointerCapture(event.pointerId)
   }
 
-  function update(event: PointerEvent<HTMLDivElement>, active: Marquee) {
+  function update(event: PointerEvent<HTMLDivElement>, active: Marquee, commit = false) {
     const end = point(event)
     active.moved ||= Math.hypot(active.start.x - end.x, active.start.y - end.y) >= 3
     if (!active.moved) return
+    if (active.clip) {
+      const { clip } = active
+      clip.delta = Math.max(clip.min, (end.x - active.start.x) * extent / clip.width)
+      setShift({ id: clip.id, delta: clip.delta })
+      return
+    }
     const next = {
       left: Math.min(active.start.x, end.x), right: Math.max(active.start.x, end.x),
       top: Math.min(active.start.y, end.y), bottom: Math.max(active.start.y, end.y),
@@ -170,16 +188,20 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
       selectedRows.add(row.id)
       hits.set(row.id, { trackingId: row.lane.track.id, times })
     }
-    if (selectedRows.size) onRows([...selectedRows])
-    onSelect(hits, false)
+    if (commit) {
+      if (selectedRows.size) onRows([...selectedRows])
+      onSelect(hits, false)
+    } else setPreview(selectedRows)
   }
 
   function end(event: PointerEvent<HTMLDivElement>, commit: boolean) {
     const active = drag.current
     if (active?.pointer !== event.pointerId) return
     if (commit) {
-      update(event, active)
-      if (!active.moved) {
+      update(event, active, true)
+      if (active.clip && active.moved) {
+        onShift?.(active.clip.id, active.clip.delta)
+      } else if (!active.moved) {
         const next = new Set(active.rows)
         if (active.row) next.add(active.row)
         if (next.size) onRows([...next])
@@ -188,6 +210,8 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
     }
     drag.current = null
     setBox(undefined)
+    setPreview(undefined)
+    setShift(undefined)
   }
 
   return (
@@ -201,6 +225,13 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
       onContextMenu={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
         if (event.key !== 'Escape') return
+        if (drag.current?.clip) {
+          drag.current = null
+          setShift(undefined)
+          event.preventDefault()
+          event.stopPropagation()
+          return
+        }
         if (slipping) {
           setSlipping(undefined)
           onTrimEnd?.(false)
@@ -285,10 +316,11 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
             </div>}
           </div> : <div className="timeline-ruler timeline-empty">{strings.timelineEmpty}</div>}
           {tracks.map(({ id, video, src, lane, length, state }) => (
-            <div className="timeline-row timeline-content" key={id} {...state}>
+            <div className="timeline-row timeline-content" key={id} {...state}
+              style={shift?.id === id ? { '--clip-shift': `${shift.delta / extent * 100}%` } as CSSProperties : undefined}>
               {video && length > 0 && <div className="timeline-film">
-                <div className="timeline-clip" style={{ width: position(length) }}>
-                  <TrimTrack duration={length} range={ranges?.[id] ?? [0, length]} frames={frameTimes?.[id] ?? []}
+                <div className="timeline-clip" style={{ width: position(length - Math.min(0, offsets?.[id] ?? 0)) }}>
+                  <TrimTrack duration={length - Math.min(0, offsets?.[id] ?? 0)} sourceLength={length} range={ranges?.[id] ?? [0, length]} frames={frameTimes?.[id] ?? []}
                     offset={offsets?.[id]} slipping={slipping === id} onSlip={(offset) => onSlip?.(id, offset)}
                     onStart={() => onTrimStart?.(id)} onEnd={(commit) => onTrimEnd?.(commit)}
                     onChange={(range, edge, commit) => onTrim?.(id, range, edge, commit)}>
@@ -297,7 +329,8 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
                 </div>
               </div>}
               {(!video || !length) && (!lane || !duration) && <div className="timeline-static" />}
-              {lane && duration > 0 && <MotionTimeline key={lane.track.id} {...lane} duration={duration} extent={extent} />}
+              {lane && duration > 0 && <MotionTimeline key={lane.track.id} {...lane} duration={duration} extent={extent}
+                targets={[...edges, ...points.filter((point) => point.id !== id).map((point) => point.time)]} />}
               {duration > 0 && <div className="timeline-cursor" aria-hidden="true">
                 <span style={{ left: position(time) }} />
               </div>}

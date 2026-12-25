@@ -9,7 +9,7 @@ import { PlaybackTimeline } from './PlaybackTimeline'
 import { CanvasTimeline, type TimelineRow } from './CanvasTimeline'
 import type { TrackSelection, TrimRange } from '../types'
 import { StartButton, VideoPlaybackButton } from './VideoPlaybackButton'
-import { clearFrame, clipEnd, clipOffset, clipRange, frameIndex, inRange, readFrames, seekFrame, syncMute, type CacheRange, type VideoFrames } from '../videoFrames'
+import { clearFrame, clipEnd, clipOffset, clipRange, exposure, frameIndex, inRange, readFrames, seekFrame, syncMute, type CacheRange, type VideoFrames } from '../videoFrames'
 
 type PlaybackRun = {
   videos: HTMLVideoElement[]
@@ -75,14 +75,16 @@ type Props = {
   mediaKey: string
   clips: { id: string; name: string; hidden?: boolean; range?: TrimRange; offset?: number }[]
   onActivate: (id: string) => void
-  onTrim: (id: string, range: TrimRange | undefined, offset: number) => void
+  onTrim: (id: string, range: TrimRange | undefined, offset: number, delta?: number) => void
   area: TransportArea
   selected: boolean
+  shortcut: boolean
   scene?: CanvasScene
   mediaUrls?: Record<string, string>
   previewEnabled: boolean
   warm: boolean
-  onFrame?: (time: number, frames: number[]) => void
+  onPlayback?: (id: string, active: boolean) => void
+  onFrame?: (time: number, frames: number[], seek: (time: number) => void) => void
   editor?: {
     host: HTMLDivElement
     name: string
@@ -95,11 +97,11 @@ type Props = {
   }
 }
 
-export function VideoTransport({ ownerId, standalone = false, box, mediaKey, clips, onActivate, onTrim, area, selected, scene, mediaUrls, previewEnabled, warm, editor, onFrame }: Props) {
+export function VideoTransport({ ownerId, standalone = false, box, mediaKey, clips, onActivate, onTrim, area, selected, shortcut, scene, mediaUrls, previewEnabled, warm, editor, onFrame, onPlayback }: Props) {
   const controls = useRef<HTMLDivElement>(null)
   const current = useRef<PlaybackRun | null>(null)
   const playhead = useRef(0)
-  const scrub = useRef<{ resume: boolean } | null>(null)
+  const [scrub, setScrub] = useState<{ resume: boolean } | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
   const [trim, setTrim] = useState<TrimEdit | null>(null)
   const [compactTrim, setCompactTrim] = useState<string>()
@@ -116,13 +118,20 @@ export function VideoTransport({ ownerId, standalone = false, box, mediaKey, cli
     return id ? [[id, [...new Set([0, ...times, video.duration])]]] : []
   })), [frames])
   const times = useMemo(() => timelineFrames(frames, duration, JSON.parse(cutKey)), [cutKey, duration, frames])
+  const jump = useRef(seekTo)
+  jump.current = seekTo
   useLayoutEffect(() => {
-    onFrame?.(time, times)
+    onFrame?.(time, times, (stamp) => jump.current(stamp))
   }, [onFrame, time, times])
   const [cached, setCached] = useState<CacheRange[]>([])
   const [indexing, setIndexing] = useState(false)
   const [frameError, setFrameError] = useState(false)
   const [preparing, setPreparing] = useState(false)
+  useLayoutEffect(() => {
+    if (standalone || !(playing || preparing || scrub)) return
+    onPlayback?.(ownerId, true)
+    return () => onPlayback?.(ownerId, false)
+  }, [standalone, ownerId, playing, preparing, scrub, onPlayback])
   const [reviewing, setReviewing] = useState(false)
   const [cacheVersion, setCacheVersion] = useState(0)
   const pixels = useRef<ReturnType<typeof canvasCache> | null>(null)
@@ -185,6 +194,7 @@ export function VideoTransport({ ownerId, standalone = false, box, mediaKey, cli
     setFrameError(false)
     setPreparing(false)
     setReviewing(false)
+    setScrub(null)
     setMenu(null)
     setTrim(null)
     trimRef.current = null
@@ -196,7 +206,6 @@ export function VideoTransport({ ownerId, standalone = false, box, mediaKey, cli
       }
       if (current.current) pauseRun(current.current)
       current.current = null
-      scrub.current = null
       frameRequest.current = null
       frameSteps.current = []
       pendingPlay.current = null
@@ -449,14 +458,13 @@ export function VideoTransport({ ownerId, standalone = false, box, mediaKey, cli
     pendingPlay.current = null
     setPreparing(false)
     frameSteps.current = []
-    scrub.current = { resume: Boolean(current.current) }
+    setScrub({ resume: Boolean(current.current) })
     if (current.current) finish(current.current)
   }
 
   function endScrub() {
-    const resume = scrub.current?.resume
-    scrub.current = null
-    if (resume) start(false)
+    setScrub(null)
+    if (scrub?.resume) start(false)
   }
 
   function togglePlayback() {
@@ -486,19 +494,50 @@ export function VideoTransport({ ownerId, standalone = false, box, mediaKey, cli
   const play = useRef(togglePlayback)
   play.current = togglePlayback
   useEffect(() => {
-    if (!editorOpen) return
+    if (!shortcut) return
+    let pending = false
     function press(event: KeyboardEvent) {
       if (event.code !== 'Space' || event.defaultPrevented || event.isComposing ||
         event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
       const target = event.target
       if (target instanceof HTMLElement && (target.isContentEditable ||
         target.closest('input:not([type="range"]), textarea, select, .blend-menu, .picker'))) return
-      event.preventDefault()
-      if (!event.repeat) play.current()
+      if (event.repeat) return
+      if (editorOpen) {
+        event.preventDefault()
+        play.current()
+      } else {
+        pending = true
+      }
+    }
+    function cancel() {
+      pending = false
+    }
+    function release(event: KeyboardEvent) {
+      if (event.code !== 'Space' || !pending) return
+      pending = false
+      play.current()
     }
     document.addEventListener('keydown', press)
-    return () => document.removeEventListener('keydown', press)
-  }, [editorOpen])
+    document.addEventListener('keyup', release)
+    window.addEventListener('pointerdown', cancel, true)
+    window.addEventListener('blur', cancel)
+    return () => {
+      document.removeEventListener('keydown', press)
+      document.removeEventListener('keyup', release)
+      window.removeEventListener('pointerdown', cancel, true)
+      window.removeEventListener('blur', cancel)
+    }
+  }, [editorOpen, shortcut])
+
+  function shiftClip(id: string, delta: number) {
+    if (Math.abs(delta) < 0.000001) return
+    const clip = clips.find((item) => item.id === id)
+    if (!clip) return
+    const [start, end] = clip.range ?? [0, lengths[id]]
+    if (current.current) finish(current.current)
+    onTrim(id, [start + delta, end + delta], (clip.offset ?? 0) - delta, delta)
+  }
 
   function startTrim(id: string) {
     const length = lengths[id]
@@ -582,7 +621,7 @@ export function VideoTransport({ ownerId, standalone = false, box, mediaKey, cli
   }
   const trimFrames = (id: string) => {
     const offset = offsets[id] ?? 0
-    const duration = lengths[id]
+    const duration = lengths[id] - Math.min(0, offset)
     return (frameTimes[id] ?? []).map((time) => time - offset).filter((time) => time >= 0 && time <= duration)
   }
   const frame = !playing && times.length ? Math.max(1, frameIndex(times, time) + 1) : undefined
@@ -596,7 +635,7 @@ export function VideoTransport({ ownerId, standalone = false, box, mediaKey, cli
   const measured = area.width > 0 && area.height > 0
   const ownerOutside = measured && (left >= area.width || left + box.width <= 0 || box.top >= area.height || box.top + box.height <= 0)
   const outside = measured && (left < 0 || top < 0 || right > area.width || bottom > area.height)
-  const docked = (selected || Boolean(compactTrim)) && !ownerOutside && (outside || overlaps)
+  const docked = standalone && (selected || Boolean(compactTrim)) && !ownerOutside && (outside || overlaps)
   const style = docked ? undefined : { left, top, '--transport-width': `${width}px` }
 
   const buttons = <>
@@ -615,7 +654,8 @@ export function VideoTransport({ ownerId, standalone = false, box, mediaKey, cli
       ref={controls}
       data-owner-id={ownerId}
       data-playhead={time}
-      hidden={editorOpen || ownerOutside || (outside && !docked)}
+      data-exposure={exposure(times, time)}
+      hidden={editorOpen || (standalone && (ownerOutside || (outside && !docked)))}
       data-playing={(playing || preparing) || undefined}
       data-editing={(menu || compactTrim) ? '' : undefined}
       aria-busy={indexing || preparing}
@@ -643,7 +683,7 @@ export function VideoTransport({ ownerId, standalone = false, box, mediaKey, cli
       }))} />, document.body)}
     </div>
     {editor && createPortal(<CanvasTimeline name={editor.name} rows={editor.rows} lengths={lengths}
-      controls={buttons} playback={playback} ranges={ranges} offsets={offsets} onSlip={slipClip}
+      controls={buttons} playback={playback} ranges={ranges} offsets={offsets} onSlip={slipClip} onShift={shiftClip}
       frameTimes={Object.fromEntries(editor.rows.map(({ id }) => [id, trimFrames(id)]))}
       onTrimStart={startTrim} onTrim={editTrim} onTrimEnd={endTrim} onRows={editor.onRows} onSelect={editor.onSelect} onRename={editor.onRename} onVisibility={editor.onVisibility} onMute={editor.onMute} />, editor.host)}
   </>

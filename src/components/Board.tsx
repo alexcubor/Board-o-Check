@@ -11,7 +11,7 @@ import { layerBounds, pivotPoint, TRACKING_PIVOT } from '../layerTracking'
 import { animationClock, motionOffset, moveKeys, recordFrame, recordKey, sampleOffset } from '../motionKeys'
 import { useLayerTracking } from '../useLayerTracking'
 import { useTransport } from '../useTransport'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
 import { MIN_CANVAS, clamp, cropLayerBounds, fitLayerContent, frameCrop, gridSpacing, panMedia, layerScreenBox, resizeBounds, resizeDirections, resizeProportionally, scaleBounds, screenToWorld, layerUsesCoverFit, trackedBounds, zoomAt, type Bounds } from '../geometry'
 import { groupSnapTargets, scaleSelectionGroup, selectionGroup, type SelectionGroup } from '../groupTransform'
 import { hitsImagePixel, imagePixelGeometry } from '../imageHitTest'
@@ -101,6 +101,7 @@ type GroupMove = {
   startY: number
   zoom: number
   clickedId: string
+  clickId?: string
   previous: string[]
   additive: boolean
   origins: (CanvasItem | LayerItem)[]
@@ -170,7 +171,7 @@ type Gesture =
   | { type: 'pivot'; pointerId: number; id: string; startX: number; startY: number;
       width: number; height: number; origin: TrackingPivot; point: TrackingPivot }
   | { type: 'pan'; pointerId: number; lastX: number; lastY: number }
-  | (Transform & { type: 'pending-move'; additiveSelection?: string[]; heading?: 'select' | 'rename' })
+  | (Transform & { type: 'pending-move'; clickId?: string; additiveSelection?: string[]; heading?: 'select' | 'rename' })
   | (Transform & { type: 'move'; keyTime?: number; heading?: 'select' | 'rename' })
   | (Transform & { type: 'resize'; keyTime?: number; handle: Handle; mediaBounds?: Bounds; frame?: SelectionGroup; targets?: Bounds[] })
 
@@ -252,10 +253,10 @@ type BoardProps = {
   operationNotice: string | null
   onLayerContextMenu: (event: ReactMouseEvent, id: string) => void
   keyOwner?: string
-  onFrame: (time: number, frames: number[]) => void
+  onFrame: (time: number, frames: number[], seek: (time: number) => void) => void
   onKeyTime: (layer: LayerItem) => number | undefined
   onTimeline: (id: string) => void
-  onVideoTrim: (id: string, range: TrimRange | undefined, offset: number) => void
+  onVideoTrim: (id: string, range: TrimRange | undefined, offset: number, delta?: number) => void
   selectedId: string | null
   selectedLayerId: string | null
   hoveredLayer?: string
@@ -263,7 +264,7 @@ type BoardProps = {
   weightPreview?: LayerItem
   textPreview?: LayerItem
   blendPreview: { ids: string[]; blendMode: BlendMode } | null
-  blurPreview: { id: string; value: number } | null
+  blurPreview: { ids: string[]; value: number } | null
   opacityPreview: { ids: string[]; value: number } | null
   editing: Editing
   spacePressed: boolean
@@ -374,6 +375,16 @@ export function Board({
 }: BoardProps) {
   const trackSelection = useMemo(() => new Map([...pointSelection].filter(([id]) => selection.includes(id))),
     [pointSelection, selection])
+  const [playing, setPlaying] = useState<Set<string>>(() => new Set())
+  const onPlayback = useCallback((id: string, active: boolean) => {
+    setPlaying((current) => {
+      const next = new Set(current)
+      if (active) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }, [])
+  const showSelection = playing.size === 0
   const [held, setHeld] = useState(false)
   const temporary = held && baseTools.tool !== 'select'
   const tools: ToolBarProps = temporary ? { ...baseTools, tool: 'select' } : baseTools
@@ -639,7 +650,7 @@ export function Board({
       outbound?.cancel()
       outbound = undefined
       leaving = false
-      if (current.type === 'move' || current.type === 'resize' || current.type === 'group-move' || current.type === 'group-resize' ||
+      if (current.type === 'marquee' || current.type === 'move' || current.type === 'resize' || current.type === 'group-move' || current.type === 'group-resize' ||
         (current.type === 'track-points' && current.moving)) {
         if (cancelled) callbacks.current.onGestureCancel()
         else callbacks.current.onGestureEnd()
@@ -688,9 +699,6 @@ export function Board({
           })
         }
       }
-      if (cancelled && (current.type === 'marquee' || current.type === 'group-move')) {
-        callbacks.current.onSelectionChange(current.previous)
-      }
       setMarquee(null)
       setCursorMode(null)
       setSnapGuides([])
@@ -729,10 +737,12 @@ export function Board({
       } else if (active?.type === 'pending-select') {
         callbacks.current.onSelectionChange(clickSelection(active.previous, active.clickId ?? active.canvasId, active.additive))
       } else if (active?.type === 'pending-group') {
-        callbacks.current.onSelectionChange(clickSelection(active.previous, active.clickedId, active.additive))
+        callbacks.current.onSelectionChange(clickSelection(active.previous, active.clickId ?? active.clickedId, active.additive))
       } else if (active?.type === 'pending-move' && active.heading) {
         if (active.heading === 'select') callbacks.current.onSelectionChange([active.origin.id])
         else callbacks.current.onRenameStart(active.origin.id)
+      } else if (active?.type === 'pending-move' && active.clickId) {
+        callbacks.current.onSelectionChange([active.clickId])
       } else if (active?.type === 'pending-move' && active.additiveSelection) {
         callbacks.current.onSelectionChange(clickSelection(active.additiveSelection, active.origin.id, true))
       }
@@ -936,6 +946,7 @@ export function Board({
           height: box.height * cameraNow.zoom,
         }
         if ('canvasId' in current) {
+          if (pending) callbacks.current.onGestureStart()
           gesture.current = { ...current, type: 'marquee' }
           const hits = marqueeItems(box, canvasesRef.current, layersRef.current, current.canvasId)
           const locked = new Set([...canvasesRef.current, ...layersRef.current].filter((item) => item.locked).map((item) => item.id))
@@ -1371,7 +1382,14 @@ export function Board({
       capture(event)
       return
     }
-    const item = selectTarget(event.clientX, event.clientY, additive || event.altKey)
+    const clipped = tools.tool === 'select' && showSelection ? clippedLayer(startWorld) : undefined
+    const hit = clipped ?? selectTarget(event.clientX, event.clientY, additive || event.altKey)
+    const parent = hit && isLayer(hit) && !additive && !event.altKey && !selectedIds.has(hit.id) &&
+      hit.canvasId && selectedIds.has(hit.canvasId)
+      ? canvasesRef.current.find((canvas) => canvas.id === hit.canvasId && !canvas.locked)
+      : undefined
+    const item = parent ?? hit
+    const clickId = parent ? hit?.id : undefined
     const moveItem = item && !item.locked && ('canvasId' in item || frameLabel || selectedIds.has(item.id))
     if (item && moveItem) {
       if (selection.length > 1 && selection.includes(item.id)) {
@@ -1387,15 +1405,15 @@ export function Board({
           startY: event.clientY,
           zoom: currentCamera.zoom,
           previous: selection,
-          clickedId: item.id,
+          clickedId: item.id, clickId,
           additive,
           origins,
         }
         if (isLayer(item) && item.canvasId !== null) capture(event)
         return
       }
-      if (!additive) onSelectionChange([item.id])
-      startMove(event, item, currentCamera.zoom, additive)
+      if (!additive && !clickId) onSelectionChange([item.id])
+      startMove(event, item, currentCamera.zoom, additive, undefined, clickId)
       return
     }
 
@@ -1482,6 +1500,18 @@ export function Board({
       if (!active.cancelled) showNote(strings.liquifyFailed)
     })
     capture(event)
+  }
+
+  function clippedLayer(point: Point) {
+    for (let index = layersRef.current.length - 1; index >= 0; index--) {
+      const layer = layersRef.current[index]
+      if (!selectedIds.has(layer.id) || !layer.canvasId || layer.hidden || layer.locked) continue
+      const parent = canvasesRef.current.find((canvas) => canvas.id === layer.canvasId)
+      if (!parent || parent.locked || parent.hidden || containsPoint(parent, point)) continue
+      const bounds = layerBounds(layer, parent)
+      const offset = trackOffset(layer)
+      if (containsPoint(offset ? trackedBounds(bounds, offset) : bounds, point)) return layer
+    }
   }
 
   function selectTarget(x: number, y: number, direct: boolean) {
@@ -1576,7 +1606,7 @@ export function Board({
     if (layer && item.tracking?.recording && time === undefined) return
     const start = layer && time !== undefined ? trackedBounds(item, motionOffset(item, time)) : item
     if (value === start[dimension]) return
-    const box = scaleBounds(start, 'se', value / start[dimension], false, layer ? 1 : MIN_CANVAS)
+    const box = scaleBounds(start, 'se', value / start[dimension], layer, layer ? 1 : MIN_CANVAS)
     if (!Number.isFinite(box.width) || !Number.isFinite(box.height)) return
 
     callbacks.current.onGestureStart()
@@ -1599,7 +1629,7 @@ export function Board({
     const delta = layer[dimension] - size
     if (!delta) return
     const edge = dimension === 'width' ? 'x' : 'y'
-    const box = { ...layer, [dimension]: size, [edge]: layer[edge] + Math.max(0, delta) / 2 }
+    const box = { ...layer, [dimension]: size, [edge]: layer[edge] + delta / 2 }
     commitCrop({ layer: { ...box, mediaCrop: frameCrop(box, media) }, media }, current)
   }
 
@@ -1716,12 +1746,12 @@ export function Board({
     const group = selectionGroup(selectedIds, canvasesRef.current, layersRef.current)
     if (!group || value === group.bounds[dimension]) return
     callbacks.current.onGestureStart()
-    applyGroupResize(group, scaleBounds(group.bounds, 'se', value / group.bounds[dimension]))
+    applyGroupResize(group, scaleBounds(group.bounds, 'se', value / group.bounds[dimension], true))
     callbacks.current.onGestureEnd()
   }
 
   function elementBlur(item: CanvasItem | LayerItem) {
-    return blurPreview?.id === item.id ? blurPreview.value : item.blur ?? 0
+    return blurPreview?.ids.includes(item.id) ? blurPreview.value : item.blur ?? 0
   }
 
   const tracks = useMemo(() => {
@@ -1885,12 +1915,12 @@ export function Board({
           width: media.width * sx, height: media.height * sy,
         }}
         trackingOffset={trackOffset(layer)}
-        selected={selectedIds.has(layer.id) && !typing && !pen.active && !brushTool && !editingCrop}
+        selected={showSelection && selectedIds.has(layer.id) && !typing && !pen.active && !brushTool && !editingCrop}
         flush={flush}
         blur={elementBlur(layer)}
         radius={elementRadius(layer)}
-        highlighted={layer.id === hoveredLayer}
-        hovered={layer.id === boardHover && !hoveredLayer}
+        highlighted={showSelection && layer.id === hoveredLayer}
+        hovered={showSelection && layer.id === boardHover && !hoveredLayer}
         hideText={typing?.id === layer.id}
         eraseDraft={erasePreview?.id === layer.id ? erasePreview.stroke : undefined}
         liquifyPreview={liquifyPreview?.id === layer.id ? liquifyPreview.canvas : undefined}
@@ -1977,9 +2007,10 @@ export function Board({
     )
   }
 
-  function startMove(event: ReactPointerEvent<HTMLDivElement>, origin: CanvasItem | LayerItem, zoom: number, additive: boolean, heading?: 'select' | 'rename') {
+  function startMove(event: ReactPointerEvent<HTMLDivElement>, origin: CanvasItem | LayerItem, zoom: number, additive: boolean, heading?: 'select' | 'rename', clickId?: string) {
     gesture.current = {
       type: 'pending-move',
+      clickId,
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
@@ -2150,6 +2181,9 @@ export function Board({
       box: trackedBox(layer, screenBox(layer)),
     })
   }
+  const playOwner = timelineId ?? selection.slice().reverse().map((id) =>
+    layers.find((layer) => layer.id === id)?.canvasId ?? id)
+    .find((id) => transports.some((transport) => !transport.standalone && transport.ownerId === id))
   const selectedTransports = new Set(selection)
   for (const layer of layers) {
     if (layer.canvasId !== null && selectedIds.has(layer.id)) selectedTransports.add(layer.canvasId)
@@ -2169,7 +2203,7 @@ export function Board({
   const timelineCanvas = canvases.find(({ id }) => id === timelineId)
   const cacheCanvas = keyLayer?.id === cacheFocus && keyTransport ? keyTransport.ownerId
     : layers.find(({ id }) => id === cacheFocus)?.canvasId ?? cacheFocus
-  const hoverCanvas = layers.find(({ id }) => id === (hoveredLayer ?? boardHover))?.canvasId
+  const hoverCanvas = showSelection ? layers.find(({ id }) => id === (hoveredLayer ?? boardHover))?.canvasId : undefined
 
   const viewportClass = [
     'viewport',
@@ -2326,7 +2360,7 @@ export function Board({
 
       {canvases.map((canvas) => {
         const { left, top, width, height } = screenBox(canvas)
-        const selected = selectedIds.has(canvas.id)
+        const selected = showSelection && selectedIds.has(canvas.id)
         const editingHere = editing?.id === canvas.id
         const opacity = opacityPreview?.ids.includes(canvas.id) ? opacityPreview.value : canvas.opacity
         const blendMode = blendPreview?.ids.includes(canvas.id) ? blendPreview.blendMode : canvas.blendMode
@@ -2346,7 +2380,7 @@ export function Board({
               'frame-anchor',
               selected && singleSelection && !brushTool && !pen.active ? 'is-selected' : '',
               dropTargetId === canvas.id ? 'is-drop-target' : '',
-              boardHover === canvas.id && !selected ? 'is-hovered' : '',
+              showSelection && boardHover === canvas.id && !selected ? 'is-hovered' : '',
             ]
               .filter(Boolean)
               .join(' ')}
@@ -2397,7 +2431,7 @@ export function Board({
                 onChange={(dimension, value) => resizeDimension(canvas, dimension, value)}
               />
             )}
-            {!typing && !brushTool && !pen.active && singleSelection && selectedLayers.map((layer) => renderLayerSelection(layer, layerScreenBox(layer, camera.zoom)))}
+            {showSelection && !typing && !brushTool && !pen.active && singleSelection && selectedLayers.map((layer) => renderLayerSelection(layer, layerScreenBox(layer, camera.zoom)))}
           </div>
         )
       })}
@@ -2409,7 +2443,7 @@ export function Board({
           }}>
             {boardLayers.map((layer) => renderLayer(layer))}
           </div>
-          {!typing && !brushTool && !pen.active && singleSelection && boardSelection.map((layer) => renderLayerSelection(layer, screenBox(layer)))}
+          {showSelection && !typing && !brushTool && !pen.active && singleSelection && boardSelection.map((layer) => renderLayerSelection(layer, screenBox(layer)))}
         </div>
       )}
 
@@ -2420,16 +2454,16 @@ export function Board({
           if (text) onText({ ...typing, text })
         }} />}
 
-      {!spacePressed && pen.others.map((path) => (
+      {showSelection && !spacePressed && pen.others.map((path) => (
         <PenOverlay key={path.contour} path={path} camera={camera} cursor={null} selected={new Set()}
           draft={false} paint={false} />
       ))}
-      {pen.path && !spacePressed && (
+      {showSelection && pen.path && !spacePressed && (
         <PenOverlay path={pen.path} camera={camera} cursor={pen.cursor} selected={pen.selected}
           draft={Boolean(pen.draft)} paint={Boolean(pen.draft && !pen.path.id)} />
       )}
 
-      {tracks.length > 0 && (
+      {showSelection && tracks.length > 0 && (
         <svg className="tracking-paths" aria-hidden="true">
           <g transform={`scale(${camera.zoom}) translate(${-camera.x} ${-camera.y})`}>
             {tracks.map(({ layer, trackingId, line, markers, dots }) => {
@@ -2462,9 +2496,9 @@ export function Board({
         </svg>
       )}
 
-      {pivotLayer && renderPivot(pivotLayer)}
+      {showSelection && pivotLayer && renderPivot(pivotLayer)}
 
-      {group && (
+      {showSelection && group && (
         <div className="layer-selection group-selection" style={layerScreenBox(
           { ...group.bounds, x: group.bounds.x - camera.x, y: group.bounds.y - camera.y }, camera.zoom,
         )}>
@@ -2473,7 +2507,7 @@ export function Board({
         </div>
       )}
 
-      {pixelSelection && (
+      {showSelection && pixelSelection && (
         <svg className="pixel-selection-outline" aria-hidden="true"
           viewBox={`0 0 ${pixelSelection.outline.width} ${pixelSelection.outline.height}`}
           preserveAspectRatio="none" style={{
@@ -2528,13 +2562,15 @@ export function Board({
           return <VideoTransport key={transport.ownerId} {...transport} area={transportArea}
             mediaUrls={entry?.assets} scene={entry?.scene} onTrim={onVideoTrim} onActivate={onTimeline}
             previewEnabled={transport.ownerId !== hoverCanvas && !typing && !colorPreview && !weightPreview && !textPreview && !(revealHidden && entry?.scene.layers.some(({ hidden }) => hidden)) && !brushTool && !blurPreview && !blendPreview && !opacityPreview && !radiusDraft && !pen.preview && !pen.draft?.id && crop?.layer.canvasId !== transport.ownerId}
+            shortcut={transport.ownerId === playOwner}
+            onPlayback={onPlayback}
             onFrame={transport.ownerId === keyOwner ? onFrame : undefined}
             selected={selected} editor={timelineCanvas?.id === transport.ownerId && timelineHost
               ? { host: timelineHost, name: timelineCanvas.name, rows: timelineRows, onRows: onSelectionChange, onSelect: onSelectPoints, onRename,
                 onVisibility: (id, visible) => onLayerVisibility([id], visible), onMute } : undefined}
             warm={selected && (transport.ownerId === cacheCanvas || transport.ownerId === timelineId)} />
         })}
-        {!typing && !spacePressed && !pen.active && heading && (
+        {showSelection && !typing && !spacePressed && !pen.active && heading && (
           <div className="layer-heading" data-heading-id={heading.id} data-text={singleSelection && isLayer(heading) && heading.kind === 'text' || undefined} data-selected
             data-editing={editing?.id === heading.id || undefined} style={{ left: headingLeft, top: headingTop }}>
             {headingGroups[heading.id] && <LayerHeading layer={heading} ids={selection} layers={members} editing={editing?.id === heading.id}
@@ -2555,7 +2591,6 @@ export function Board({
           parentLocked={parentLocked}
           cropping={Boolean(crop) && !spacePressed}
           pen={pen.active && !spacePressed ? pen.draft ? 'drawing' : pen.path ? 'editing' : 'pen' : null}
-          tracking={tools.tool === 'select' && !spacePressed && tracks.some(({ markers }) => markers.length > 0)}
           radius={tools.tool === 'select' && !spacePressed && singleSelection}
         />
       )}

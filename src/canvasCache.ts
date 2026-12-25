@@ -219,7 +219,7 @@ export function canvasCache(
             void write.catch(() => undefined)
             writes.push(write)
             remember(index, bitmap)
-          })
+          }, times)
           const frames = await Promise.all(writes)
           signal.throwIfAborted()
           if (frames.length) {

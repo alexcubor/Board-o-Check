@@ -63,6 +63,13 @@ export function readFrames(video: HTMLVideoElement) {
   return frames
 }
 
+export function exposure(times: number[], time: number) {
+  const index = Math.max(0, frameIndex(times, time))
+  const before = times[index] - times[index - 1]
+  const after = times[index + 1] - times[index]
+  return Math.min(before || Infinity, after || Infinity, 1 / 24) / 2
+}
+
 export function frameIndex(times: number[], time: number) {
   let first = 0
   let last = times.length
