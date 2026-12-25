@@ -179,7 +179,7 @@ export async function renderMergedVideo(layers: LayerItem[], canvases: CanvasIte
       canvas: canvas ? { ...canvas, width, height } : { ...scene.box, id: '', name: '' },
       layers: scene.layers, clips: scene.clips, transparent: canvas ? undefined : true,
     }
-    const { canvas: raster, draw } = await makeRenderer(composition, mediaUrls, async (id) => clips.get(id)!, width, height, signal)
+    const { canvas: raster, draw } = await makeRenderer(composition, mediaUrls, async (id) => clips.get(id)!, width, height, signal, Boolean(canvas))
     const video = new CanvasSource(raster, canvas
       ? { codec: 'avc', quality: QUALITY_HIGH }
       : { codec: 'vp9', quality: QUALITY_HIGH, alpha: 'keep' })

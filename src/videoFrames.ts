@@ -1,7 +1,7 @@
 import type { InputVideoTrack } from 'mediabunny'
 import type { TrimRange } from './types'
 
-export type VideoFrames = { video: HTMLVideoElement; times: number[] }
+export type VideoFrames = { video: HTMLVideoElement; times: number[]; hasAudio: boolean }
 export type CacheRange = [start: number, end: number]
 type FrameIndex = { url: string; frames: Promise<VideoFrames> }
 
@@ -45,7 +45,7 @@ async function scanFrames(video: HTMLVideoElement, url: string): Promise<VideoFr
     const track = await input.getPrimaryVideoTrack()
     if (!track) throw new Error('Missing video track')
     const times = await videoTimes(track, Number.isFinite(video.duration) ? video.duration : Infinity)
-    return { video, times }
+    return { video, times, hasAudio: Boolean(await input.getPrimaryAudioTrack()) }
   } finally {
     input.dispose()
   }

@@ -19,7 +19,7 @@ type Entry = { layer: LayerItem; mask?: HTMLImageElement } & ({ media: Media } |
 export async function makeRenderer(
   { canvas, layers, transparent, clips }: CanvasScene, mediaUrls: Record<string, string>,
   open: (id: string) => Promise<{ track: InputVideoTrack; times: number[] }>,
-  width: number, height: number, signal: AbortSignal,
+  width: number, height: number, signal: AbortSignal, fixedRate = false,
 ) {
   const { VideoSampleSink } = await import('mediabunny')
   signal.throwIfAborted()
@@ -48,7 +48,14 @@ export async function makeRenderer(
     const streams = entries.map((entry) => {
       if ('media' in entry) return null
       const { decoder } = entry
-      const timestamps = times.filter((time) => inRange(entry.layer.videoRange, time)).map((time) => decoder.times[Math.max(0, frameIndex(decoder.times, time + (entry.layer.videoOffset ?? 0)))] + 0.000001)
+      const timestamps = times.filter(time => inRange(entry.layer.videoRange, time)).map(time => {
+        const stamp = time + (entry.layer.videoOffset ?? 0)
+        const frames = decoder.times
+        const index = Math.max(0, frameIndex(frames, stamp))
+        const next = frames[index + 1]
+        const nearest = fixedRate && next !== undefined && next - stamp < stamp - frames[index] ? next : frames[index]
+        return nearest + 0.000001
+      })
       return decoder.sink.samplesAtTimestamps(timestamps)
     })
     try {
