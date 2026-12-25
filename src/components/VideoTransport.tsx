@@ -47,7 +47,7 @@ function showVideos(videos: HTMLVideoElement[], time: number, draft?: { id: stri
 
 export type TransportArea = { width: number; height: number; obstacles?: Bounds[] }
 
-type TrimEdit = { id: string; range: TrimRange; origin: number; offset: number }
+type TrimEdit = { id: string; range: TrimRange; offset: number }
 
 type Cut = [id: string, range: TrimRange, offset: number | null]
 
@@ -92,6 +92,7 @@ type Props = {
     onVisibility: (id: string, visible: boolean) => void
     onMute: (id: string, muted: boolean) => void
     onRename: (id: string, value: string) => void
+    onOrder: (ids: string[]) => void
     onRows: (ids: string[]) => void
     onSelect: (hits: TrackSelection, additive: boolean) => void
   }
@@ -549,7 +550,7 @@ export function VideoTransport({ ownerId, standalone = false, box, mediaKey, cli
     setPreparing(false)
     loadFrames()
     const clip = clips.find((clip) => clip.id === id)
-    const next = { id, origin: playhead.current, range: clip?.range ?? [0, length] as TrimRange, offset: clip?.offset ?? 0 }
+    const next = { id, range: clip?.range ?? [0, length] as TrimRange, offset: clip?.offset ?? 0 }
     trimRef.current = next
     setTrim(next)
   }
@@ -562,8 +563,6 @@ export function VideoTransport({ ownerId, standalone = false, box, mediaKey, cli
     if (commit) {
       const [start, end] = draft.range
       onTrim(draft.id, !draft.offset && start === 0 && end === lengths[draft.id] ? undefined : draft.range, draft.offset)
-    } else {
-      seekTo(draft.origin, true)
     }
   }
 
@@ -571,8 +570,6 @@ export function VideoTransport({ ownerId, standalone = false, box, mediaKey, cli
     trimRef.current = draft
     setTrim(draft)
     const videos = getVideos()
-    playhead.current = stamp
-    setTime(stamp)
     showVideos(videos, stamp, draft)
     for (const video of videos) {
       clearFrame(video)
@@ -597,7 +594,8 @@ export function VideoTransport({ ownerId, standalone = false, box, mediaKey, cli
     const [start, end] = working.range
     const next = Math.max(-start, Math.min(lengths[id] - end, offset))
     if (Math.abs(next - working.offset) < 0.000001) return
-    const stamp = working.origin >= start && working.origin < end ? working.origin : (start + end) / 2
+    const time = playhead.current
+    const stamp = time >= start && time < end ? time : (start + end) / 2
     previewTrim({ ...working, offset: next }, stamp)
   }
 
@@ -611,7 +609,7 @@ export function VideoTransport({ ownerId, standalone = false, box, mediaKey, cli
     for (const video of videos) seek(video, sample, 0)
     playhead.current = stamp
     setTime(stamp)
-  }, [cutKey, duration, getVideos, mediaKey])
+  }, [cutKey, duration, getVideos, mediaKey, trim?.id])
 
   const ranges = Object.fromEntries(clips.flatMap(({ id, range }) => range ? [[id, range]] : []))
   const offsets = Object.fromEntries(clips.flatMap(({ id, offset }) => offset ? [[id, offset]] : []))
@@ -685,6 +683,6 @@ export function VideoTransport({ ownerId, standalone = false, box, mediaKey, cli
     {editor && createPortal(<CanvasTimeline name={editor.name} rows={editor.rows} lengths={lengths}
       controls={buttons} playback={playback} ranges={ranges} offsets={offsets} onSlip={slipClip} onShift={shiftClip}
       frameTimes={Object.fromEntries(editor.rows.map(({ id }) => [id, trimFrames(id)]))}
-      onTrimStart={startTrim} onTrim={editTrim} onTrimEnd={endTrim} onRows={editor.onRows} onSelect={editor.onSelect} onRename={editor.onRename} onVisibility={editor.onVisibility} onMute={editor.onMute} />, editor.host)}
+      onTrimStart={startTrim} onTrim={editTrim} onTrimEnd={endTrim} onOrder={editor.onOrder} onRows={editor.onRows} onSelect={editor.onSelect} onRename={editor.onRename} onVisibility={editor.onVisibility} onMute={editor.onMute} />, editor.host)}
   </>
 }

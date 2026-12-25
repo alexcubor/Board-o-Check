@@ -1,7 +1,8 @@
+import { useOrder } from './useOrder'
 import { ColorButton } from '../picker/ColorPicker'
 import { fontFamily, fontWeight, systemFonts, textFrame, textStyle, type TextEdit } from '../text'
 import { ChoiceMenu } from './BlendMenu'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { clamp } from '../geometry'
 import { canvasVariantChoices } from '../canvasVariants'
 import { LayerRasterError } from '../layerRaster'
@@ -272,90 +273,15 @@ function LayerList({ layers, selected, primary, onSelect, onHover, onLock, onVis
   onSelect: Props['onSelectLayers']
 }) {
   const list = useRef<HTMLDivElement>(null)
-  const drag = useRef<AbortController | null>(null)
-  const moved = useRef(false)
-  const [preview, setPreview] = useState<{ order: LayerItem[]; moving: Set<string>; top: number; height: number }>()
   const active = useRef<HTMLButtonElement>(null)
   const anchor = useRef<string | undefined>(undefined)
   const rows = layers.slice().reverse()
   const ids = new Set(selected.map(({ id }) => id))
-  useLayoutEffect(() => () => {
-    drag.current?.abort()
-    onHover()
-  }, [onHover])
+  const { start, position, moved, drag, preview } = useOrder(list, rows, ids, onOrder, onSelect, onHover)
+  useLayoutEffect(() => () => onHover(), [onHover])
   useLayoutEffect(() => {
     active.current?.scrollIntoView({ block: 'nearest' })
   }, [primary])
-
-  function start(event: PointerEvent<HTMLButtonElement>, id: string) {
-    if (event.button !== 0 || drag.current) return
-    moved.current = false
-    const panel = list.current!
-    const bounds = panel.getBoundingClientRect()
-    const height = event.currentTarget.offsetHeight
-    const startY = event.clientY
-    const pointer = event.pointerId
-    const moving = new Set(ids.has(id) ? rows.filter((row) => ids.has(row.id)).map((row) => row.id) : [id])
-    const block = rows.filter((row) => moving.has(row.id))
-    const rest = rows.filter((row) => !moving.has(row.id))
-    const offset = startY - event.currentTarget.getBoundingClientRect().top + block.findIndex((row) => row.id === id) * height
-    const controller = new AbortController()
-    drag.current = controller
-    const { signal } = controller
-    let y = startY
-    let order = rows
-    let frame = 0
-
-    function update() {
-      const top = clamp(y - bounds.top + panel.scrollTop - offset, 0, rest.length * height)
-      const index = Math.round(top / height)
-      order = [...rest.slice(0, index), ...block, ...rest.slice(index)]
-      setPreview({ order, moving, top, height })
-    }
-
-    function scroll() {
-      const step = y < bounds.top + 24 ? -6 : y > bounds.bottom - 24 ? 6 : 0
-      if (step) {
-        panel.scrollTop += step
-        update()
-      }
-      frame = requestAnimationFrame(scroll)
-    }
-
-    function finish(commit: boolean) {
-      controller.abort()
-      drag.current = null
-      cancelAnimationFrame(frame)
-      setPreview(undefined)
-      if (commit && moved.current) {
-        onOrder(order)
-        if (!ids.has(id)) onSelect([id])
-      }
-    }
-
-    signal.addEventListener('abort', () => cancelAnimationFrame(frame))
-    window.addEventListener('pointermove', (move) => {
-      if (move.pointerId !== pointer) return
-      y = move.clientY
-      if (!moved.current) {
-        if (Math.hypot(move.clientX - event.clientX, y - startY) < 4) return
-        moved.current = true
-        onHover()
-        frame = requestAnimationFrame(scroll)
-      }
-      update()
-    }, { signal })
-    window.addEventListener('pointerup', (up) => {
-      if (up.pointerId === pointer) finish(true)
-    }, { signal })
-    window.addEventListener('pointercancel', () => finish(false), { signal })
-    window.addEventListener('blur', () => finish(false), { signal })
-    window.addEventListener('keydown', (key) => {
-      if (key.key !== 'Escape') return
-      key.stopPropagation()
-      finish(false)
-    }, { signal, capture: true })
-  }
 
   function select(id: string, range: boolean, toggle: boolean) {
     const start = rows.findIndex((row) => row.id === (anchor.current && ids.has(anchor.current) ? anchor.current : primary))
@@ -384,14 +310,9 @@ function LayerList({ layers, selected, primary, onSelect, onHover, onLock, onVis
   return <section className="properties-layers" aria-label={strings.layers}>
     <h3>{strings.layers}</h3>
     <div className="properties-list" ref={list} data-dragging={preview ? '' : undefined}>
-      {rows.map(({ id, name, hidden, locked }, index) => {
-        const moving = preview?.moving.has(id)
-        const target = preview?.order.findIndex((row) => row.id === id) ?? index
-        const first = preview?.order.findIndex((row) => preview.moving.has(row.id)) ?? 0
-        const shift = preview && (moving ? preview.top + (target - first - index) * preview.height : (target - index) * preview.height)
+      {rows.map(({ id, name, hidden, locked }) => {
         return (
-        <div key={id} className="properties-layer" data-moving={moving || undefined}
-          style={shift ? { translate: `0 ${shift}px` } : undefined} data-selected={ids.has(id) || undefined}
+        <div key={id} className="properties-layer" {...position(id)} data-selected={ids.has(id) || undefined}
           data-hidden={hidden || undefined} onPointerEnter={(event) => { if (!drag.current && event.pointerType !== 'touch') onHover(id) }}
           onPointerLeave={() => onHover()}>
           <button type="button" className="properties-name" ref={primary === id ? active : undefined}

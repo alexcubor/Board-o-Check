@@ -4,8 +4,9 @@ import { TRACKING_FPS } from '../layerTracking'
 import { strings } from '../i18n'
 import type { Point, TrackSelection, TrimRange } from '../types'
 import { Filmstrip } from './Filmstrip'
+import { useOrder } from './useOrder'
 import { NameField } from './NameField'
-import { MotionTimeline, type MotionLane } from './MotionTimeline'
+import { keyGroup, MotionTimeline, type KeyPreview, type MotionLane } from './MotionTimeline'
 import { formatTime, PlaybackReadout, PlaybackTimeline } from './PlaybackTimeline'
 import { TrimTrack } from './TrimTimeline'
 import { VisibilityIcon } from './VisibilityIcon'
@@ -29,6 +30,7 @@ type Props = {
   onVisibility: (id: string, visible: boolean) => void
   onMute: (id: string, muted: boolean) => void
   onRename: (id: string, value: string) => void
+  onOrder: (ids: string[]) => void
   onRows: (ids: string[]) => void
   onSelect: (hits: TrackSelection, additive: boolean) => void
 }
@@ -40,7 +42,7 @@ function overlaps(a: Bounds, b: Bounds) {
   return a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top
 }
 
-export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges, offsets, frameTimes, onTrimStart, onTrim, onTrimEnd, onSlip, onShift, onRows, onSelect, onRename, onVisibility, onMute }: Props) {
+export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges, offsets, frameTimes, onTrimStart, onTrim, onTrimEnd, onSlip, onShift, onOrder, onRows, onSelect, onRename, onVisibility, onMute }: Props) {
   const { duration, time } = playback ?? { duration: 0, time: 0 }
   const extent = Math.max(duration, ...rows.map(({ id }) => (lengths?.[id] ?? 0) - Math.min(0, offsets?.[id] ?? 0)))
   const view = useRef<HTMLDivElement>(null)
@@ -50,11 +52,13 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
   const drag = useRef<Marquee | null>(null)
   const [zoom, setZoom] = useState(1)
   const [shift, setShift] = useState<{ id: string; delta: number }>()
+  const [keyPreview, setKeys] = useState<KeyPreview>()
   const [preview, setPreview] = useState<Set<string>>()
   const [box, setBox] = useState<Bounds>()
   const [slipping, setSlipping] = useState<string>()
   const [editing, setEditing] = useState<string>()
   const selected = new Set(rows.filter((row) => row.selected).map(({ id }) => id))
+  const order = useOrder(names, rows, selected, (items) => onOrder(items.map(({ id }) => id)), onRows, undefined, view)
   const rough = Math.max(0.01, extent / (zoom * 6))
   const scale = 10 ** Math.floor(Math.log10(rough))
   const step = ([1, 2, 5, 10].find((multiple) => multiple * scale >= rough) ?? 10) * scale
@@ -72,8 +76,11 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
       },
     }
   })
-  const edges = tracks.flatMap(({ id, video, length }) =>
-    video && length ? ranges?.[id] ?? [0, length] : [0, duration])
+  const bounds = tracks.map(({ id, video, length }) => ({
+    id, edges: video && length ? ranges?.[id] ?? [0, length] : [0, duration],
+  }))
+  const edges = bounds.flatMap((row) => row.edges)
+  const lanes = tracks.flatMap(({ lane }) => lane ? [lane] : [])
   const points = tracks.flatMap(({ id, lane }) => {
     if (!lane) return []
     const rate = lane.track.version === 3 ? 1 : TRACKING_FPS
@@ -215,7 +222,7 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
   }
 
   return (
-    <section className="timeline-editor" aria-label={strings.timeline}
+    <section className="timeline-editor" data-dragging={order.preview ? '' : undefined} aria-label={strings.timeline}
       onPointerDownCapture={(event) => {
         if (slipping && (event.target as Element).closest<HTMLElement>('[data-timeline-id]')?.dataset.timelineId !== slipping) {
           setSlipping(undefined)
@@ -258,16 +265,25 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
           const visibility = hidden ? strings.showLayer(name) : strings.hideLayer(name)
           const sound = muted ? strings.unmuteLayer(name) : strings.muteLayer(name)
           return (
-            <div className="timeline-row timeline-label" key={id} {...state}
+            <div className="timeline-row timeline-label" key={id} {...state} {...order.position(id)}
               onClick={(event) => {
-                if ((event.target as Element).closest('button, input')) return
-                onRows(event.metaKey || event.ctrlKey || event.shiftKey ? [...new Set([...selected, id])] : [id])
+                const target = event.target as Element
+                const additive = event.metaKey || event.ctrlKey || event.shiftKey
+                if (target.closest('.timeline-name')) {
+                  if (event.detail && order.moved.current) return
+                  if (selected.has(id) && !additive) {
+                    setEditing(id)
+                    return
+                  }
+                } else if (target.closest('button, input')) return
+                onRows(additive ? [...new Set([...selected, id])] : [id])
                 onSelect(new Map(), false)
               }}>
               {editing === id ? <NameField initial={name} label={strings.elementName}
                 onCommit={(value) => { setEditing(undefined); onRename(id, value) }}
                 onCancel={() => setEditing(undefined)} />
-                : <button type="button" className="timeline-name" title={name} onClick={() => setEditing(id)}>{name}</button>}
+                : <button type="button" className="timeline-name" title={name}
+                  onPointerDown={(event) => order.start(event, id)}>{name}</button>}
               <button type="button" className="timeline-eye" title={visibility} aria-label={visibility}
                 aria-pressed={!hidden} onClick={() => onVisibility(id, Boolean(hidden))}>
                 <VisibilityIcon hidden={Boolean(hidden)} />
@@ -317,10 +333,12 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
           </div> : <div className="timeline-ruler timeline-empty">{strings.timelineEmpty}</div>}
           {tracks.map(({ id, video, src, lane, length, state }) => (
             <div className="timeline-row timeline-content" key={id} {...state}
-              style={shift?.id === id ? { '--clip-shift': `${shift.delta / extent * 100}%` } as CSSProperties : undefined}>
+              data-moving={order.position(id)['data-moving']}
+              style={{ ...order.position(id).style, ...(shift?.id === id ? { '--clip-shift': `${shift.delta / extent * 100}%` } : {}) } as CSSProperties}>
               {video && length > 0 && <div className="timeline-film">
                 <div className="timeline-clip" style={{ width: position(length - Math.min(0, offsets?.[id] ?? 0)) }}>
                   <TrimTrack duration={length - Math.min(0, offsets?.[id] ?? 0)} sourceLength={length} range={ranges?.[id] ?? [0, length]} frames={frameTimes?.[id] ?? []}
+                    targets={bounds.flatMap((row) => row.id === id ? [] : row.edges)}
                     offset={offsets?.[id]} slipping={slipping === id} onSlip={(offset) => onSlip?.(id, offset)}
                     onStart={() => onTrimStart?.(id)} onEnd={(commit) => onTrimEnd?.(commit)}
                     onChange={(range, edge, commit) => onTrim?.(id, range, edge, commit)}>
@@ -329,8 +347,9 @@ export function CanvasTimeline({ name, rows, lengths, playback, controls, ranges
                 </div>
               </div>}
               {(!video || !length) && (!lane || !duration) && <div className="timeline-static" />}
-              {lane && duration > 0 && <MotionTimeline key={lane.track.id} {...lane} duration={duration} extent={extent}
-                targets={[...edges, ...points.filter((point) => point.id !== id).map((point) => point.time)]} />}
+              {lane && duration > 0 && <MotionTimeline key={lane.track.id} {...lane} extent={extent}
+                group={(id, times, include) => keyGroup(lanes, id, times, include, duration, edges)}
+                preview={keyPreview} onPreview={setKeys} />}
               {duration > 0 && <div className="timeline-cursor" aria-hidden="true">
                 <span style={{ left: position(time) }} />
               </div>}

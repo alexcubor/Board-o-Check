@@ -50,7 +50,7 @@ export function PlaybackTimeline({ time, duration, extent = duration, snapPoints
 
   function scrub(event: PointerEvent<HTMLInputElement>) {
     const input = event.currentTarget
-    const box = input.getBoundingClientRect()
+    const box = input.parentElement!.getBoundingClientRect()
     const thumb = parseFloat(getComputedStyle(input).getPropertyValue('--thumb-size'))
     const width = box.width - thumb
     if (width <= 0) return

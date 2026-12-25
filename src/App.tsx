@@ -18,6 +18,7 @@ import { isMaskBrush, MAX_ERASER_SIZE, MIN_ERASER_SIZE, toolFromCode, type Board
 import { encodePng, exportPng, renderMergedLayers, renderPng } from './exportPng'
 import { isDesktop } from './folderAccess'
 import { canTrackLayer, deletePoints, TRACKING_FPS, readTrackingSettings } from './layerTracking'
+import type { KeyMove } from './components/MotionTimeline'
 import { animationClock, clockTime, keyTimes, motionOffset, recordFrame, recordKey, retimeKeys } from './motionKeys'
 import { cropPixels, layerPixels, LayerRasterError, loadMedia } from './layerRaster'
 import { copySelectedPixels, deleteSelectedPixels, intersect, selectLayerPixels, type CopiedPixels, type PixelSelection } from './pixelSelection'
@@ -1491,14 +1492,20 @@ export function App() {
     commitDoc((doc) => ({ ...doc, layers: doc.layers.map((item) => item === layer ? { ...layer, tracking } : item) }))
   }, [canEditKeys, commitDoc, openingRef])
 
-  const retimePoints = useCallback((id: string, track: NonNullable<LayerItem['tracking']>, moves: ReadonlyMap<number, number>) => {
+  const retimePoints = useCallback((changes: KeyMove[]) => {
     if (openingRef.current || gestureBefore.current || trackingJob.current) return
-    const layer = layersRef.current.find((item) => item.id === id)
-    if (!layer || layer.hidden || layer.tracking !== track || !canEditKeys(layer)) return
-    const tracking = retimeKeys(track, moves)
-    if (tracking === track) return
-    commitDoc((doc) => ({ ...doc, layers: doc.layers.map((item) => item === layer ? { ...layer, tracking } : item) }))
-    setTrackSelection(new Map([[id, { trackingId: tracking.id, times: new Set(moves.values()) }]]))
+    const updates = new Map<string, LayerItem>()
+    const selected: TrackSelection = new Map()
+    for (const { id, track, moves } of changes) {
+      const layer = layersRef.current.find((item) => item.id === id)
+      if (!layer || layer.hidden || layer.tracking !== track || !canEditKeys(layer)) return
+      const tracking = retimeKeys(track, moves)
+      if (tracking === track) return
+      updates.set(id, { ...layer, tracking })
+      selected.set(id, { trackingId: tracking.id, times: new Set(moves.values()) })
+    }
+    commitDoc((doc) => ({ ...doc, layers: doc.layers.map((item) => updates.get(item.id) ?? item) }))
+    setTrackSelection(selected)
   }, [canEditKeys, commitDoc, openingRef])
 
   const removePoints = useCallback(() => {
@@ -2255,6 +2262,14 @@ export function App() {
     const video = kind === 'video'
     return [{ id, name, selected: selection.includes(id), video, src: video ? mediaUrls[layer.mediaId ?? id] : undefined, hidden, muted: layer.videoMuted, lane }]
   }) : []
+  function orderTimeline(ids: string[]) {
+    const stack = layersRef.current.filter((layer) => layer.canvasId === timelineId)
+    const byId = new Map(stack.map((layer) => [layer.id, layer]))
+    const visible = new Set(ids)
+    let index = 0
+    const ordered = stack.map((layer) => visible.has(layer.id) ? byId.get(ids[index++])! : layer)
+    reorder(ordered.reverse())
+  }
   const desktop = window.boardDesktopWindow
   const sourceFps = useFps(viewportRef, { canvases, layers }, selectedLayers.find(({ tracking }) => tracking), mediaUrls)
 
@@ -2297,6 +2312,7 @@ export function App() {
           cacheFocus={cacheFocus}
           timelineId={timelineId}
           timelineRows={timelineRows}
+          onOrder={orderTimeline}
           timelineHost={timelineHost}
           selectedId={selectedId}
           pixelSelection={pixelSelection}
@@ -2369,7 +2385,7 @@ export function App() {
         />
         <div className="timeline-host" hidden={!timelineId} ref={setTimelineHost}>
           {timelineCanvas && !timelineHasVideo && <CanvasTimeline name={timelineCanvas.name}
-            rows={timelineRows} onRows={selectItems} onSelect={selectPoints} onRename={rename} onVisibility={setLayerVisibility} onMute={setMute} />}
+            rows={timelineRows} onOrder={orderTimeline} onRows={selectItems} onSelect={selectPoints} onRename={rename} onVisibility={setLayerVisibility} onMute={setMute} />}
         </div>
       </div>
       <PropertiesPanel

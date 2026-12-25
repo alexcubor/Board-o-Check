@@ -1,5 +1,4 @@
-import { useEffect, useRef, type CSSProperties, type PointerEvent, type ReactNode } from 'react'
-import { strings } from '../i18n'
+import { useRef, type CSSProperties, type PointerEvent, type ReactNode } from 'react'
 import { frameIndex } from '../videoFrames'
 import type { TrimRange } from '../types'
 
@@ -8,6 +7,7 @@ type Props = {
   sourceLength?: number
   range: TrimRange
   frames: number[]
+  targets?: number[]
   children?: ReactNode
   offset?: number
   slipping?: boolean
@@ -17,15 +17,9 @@ type Props = {
   onEnd: (commit: boolean) => void
 }
 
-function stamp(time: number) {
-  const seconds = Math.floor(time)
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}.${String(Math.floor(time * 1000) % 1000).padStart(3, '0')}`
-}
-
-export function TrimTrack({ duration, sourceLength = duration, range, frames, children, offset = 0, slipping, onSlip, onChange, onStart, onEnd }: Props) {
+export function TrimTrack({ duration, sourceLength = duration, range, frames, targets, children, offset = 0, slipping, onSlip, onChange, onStart, onEnd }: Props) {
   const track = useRef<HTMLDivElement>(null)
-  const grab = useRef<AbortController | null>(null)
-  useEffect(() => () => grab.current?.abort(), [])
+  const grab = useRef<{ edge: 0 | 1; offset: number; pointer: number } | null>(null)
   const slip = useRef<{ x: number; offset: number } | null>(null)
   const lowLimit = Math.max(0, -offset)
   const highLimit = Math.min(duration, sourceLength - offset)
@@ -43,31 +37,74 @@ export function TrimTrack({ duration, sourceLength = duration, range, frames, ch
     if (width) onSlip?.(start.offset - (event.clientX - start.x) / width * duration)
   }
 
-  function move(edge: 0 | 1, seconds: number, step = 0, commit = step !== 0) {
+  function move(edge: 0 | 1, seconds: number, tolerance: number) {
     const gap = Math.min(0.001, duration)
     let low = edge === 0 ? lowLimit : range[0] + gap
     let high = edge === 0 ? range[1] - gap : highLimit
-    let value = seconds
-    if (frames.length) {
+    let snap: number | undefined
+    if (tolerance && targets) {
+      for (const target of targets) {
+        if (target < low || target > high) continue
+        const distance = Math.abs(seconds - target)
+        if (distance > tolerance) continue
+        snap = target
+        tolerance = distance
+      }
+    }
+    let value = snap ?? seconds
+    if (snap === undefined && frames.length) {
       const first = edge === 0 ? Math.max(0, frameIndex(frames, lowLimit)) : frameIndex(frames, range[0]) + 1
       const last = edge === 0 ? frameIndex(frames, range[1] - 0.000002) : frameIndex(frames, highLimit)
       if (first > last) return
       const index = Math.max(0, frameIndex(frames, seconds))
       const next = frames[index + 1]
       const nearest = next !== undefined && next - seconds < seconds - frames[index] ? index + 1 : index
-      value = frames[Math.max(first, Math.min(last, nearest + step))]
+      value = frames[Math.max(first, Math.min(last, nearest))]
       low = Math.max(lowLimit, frames[first])
       high = Math.min(highLimit, frames[last])
-    } else {
-      value += step / 30
     }
     value = Math.max(low, Math.min(high, value))
     const next: TrimRange = edge === 0 ? [value, range[1]] : [range[0], value]
-    if (grab.current || next[edge] !== range[edge]) onChange(next, edge, commit)
+    onChange(next, edge, false)
+  }
+
+  function resize(event: PointerEvent<HTMLDivElement>) {
+    const element = event.currentTarget
+    const box = element.getBoundingClientRect()
+    const x = event.clientX - box.left
+    if (grab.current) {
+      const { pointer, edge, offset } = grab.current
+      if (event.pointerId === pointer && box.width) {
+        const scale = duration / box.width
+        move(edge, (x - offset) * scale, event.shiftKey ? 10 * scale : 0)
+      }
+      return
+    }
+    const start = x - box.width * range[0] / duration
+    const end = x - box.width * range[1] / duration
+    const edge = Math.abs(start) <= Math.abs(end) ? 0 : 1
+    const distance = edge === 0 ? start : end
+    element.toggleAttribute('data-resize', Math.abs(distance) <= 5)
+    if (event.type !== 'pointerdown' || event.button !== 0 || Math.abs(distance) > 5) return
+    event.stopPropagation()
+    element.setPointerCapture(event.pointerId)
+    grab.current = { edge, offset: distance, pointer: event.pointerId }
+    onStart()
+  }
+
+  function release(event: PointerEvent<HTMLDivElement>, commit: boolean) {
+    if (grab.current?.pointer !== event.pointerId) return
+    if (commit) resize(event)
+    grab.current = null
+    event.currentTarget.removeAttribute('data-resize')
+    onEnd(commit)
   }
 
   return (
-    <div className="trim-track" data-slipping={slipping || undefined} ref={track} style={{
+    <div className="trim-track" onPointerDownCapture={resize} onPointerMove={resize}
+      onPointerLeave={(event) => { if (!grab.current) event.currentTarget.removeAttribute('data-resize') }}
+      onPointerUp={(event) => release(event, true)}
+      onLostPointerCapture={(event) => release(event, false)} data-slipping={slipping || undefined} ref={track} style={{
       '--trim-start': `${range[0] / duration * 100}%`,
       '--trim-end': `${range[1] / duration * 100}%`,
       '--film-width': `${sourceLength / duration * 100}%`,
@@ -85,49 +122,6 @@ export function TrimTrack({ duration, sourceLength = duration, range, frames, ch
         onPointerMove={slide}
         onPointerUp={(event) => { slide(event); finish(true) }}
         onLostPointerCapture={() => finish(false)} />
-      {([0, 1] as const).map((edge) => (
-        <button key={edge} type="button" className="trim-handle" role="slider" data-edge={edge}
-          aria-label={edge === 0 ? strings.trimStart : strings.trimEnd}
-          aria-valuemin={0} aria-valuemax={duration} aria-valuenow={range[edge]} aria-valuetext={stamp(range[edge])}
-          title={stamp(range[edge])}
-          onPointerDown={(event) => {
-            if (event.button !== 0) return
-            event.stopPropagation()
-            const box = track.current!.getBoundingClientRect()
-            const offset = event.clientX - (box.left + box.width * range[edge] / duration)
-            const pointer = event.pointerId
-            const controller = new AbortController()
-            grab.current = controller
-            const { signal } = controller
-            onStart()
-            const update = (next: globalThis.PointerEvent) => {
-              if (next.pointerId !== pointer) return
-              const bounds = track.current!.getBoundingClientRect()
-              if (bounds.width) move(edge, (next.clientX - bounds.left - offset) / bounds.width * duration)
-            }
-            const finish = (commit: boolean) => {
-              controller.abort()
-              grab.current = null
-              onEnd(commit)
-            }
-            window.addEventListener('pointermove', update, { signal })
-            window.addEventListener('pointerup', (next) => {
-              if (next.pointerId !== pointer) return
-              update(next)
-              finish(true)
-            }, { signal })
-            window.addEventListener('pointercancel', () => finish(false), { signal })
-            window.addEventListener('blur', () => finish(false), { signal })
-          }}
-          onKeyDown={(event) => {
-            if (event.metaKey || event.ctrlKey || event.altKey) return
-            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
-            event.preventDefault()
-            event.stopPropagation()
-            if (event.key === 'Home' || event.key === 'End') move(edge, event.key === 'Home' ? 0 : duration, 0, true)
-            else move(edge, range[edge], event.key === 'ArrowLeft' ? -1 : 1)
-          }} />
-      ))}
     </div>
   )
 }

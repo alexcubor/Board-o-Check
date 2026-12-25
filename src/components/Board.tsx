@@ -246,6 +246,7 @@ type BoardProps = {
   cacheFocus?: string
   timelineId: string | null
   timelineRows: TimelineRow[]
+  onOrder: (ids: string[]) => void
   timelineHost: HTMLDivElement | null
   pixelSelection: PixelSelection | null
   trackSelection: TrackSelection
@@ -319,6 +320,7 @@ export function Board({
   cacheFocus,
   timelineId,
   timelineRows,
+  onOrder,
   timelineHost,
   pixelSelection,
   trackSelection: pointSelection,
@@ -389,7 +391,7 @@ export function Board({
   const temporary = held && baseTools.tool !== 'select'
   const tools: ToolBarProps = temporary ? { ...baseTools, tool: 'select' } : baseTools
   const [typing, setTyping] = useState<TextEdit>()
-  const headingGroups = useTransport(viewportRef)
+  const { groups: headingGroups, visible } = useTransport(viewportRef)
   const gesture = useRef<Gesture | null>(null)
   const beginExport = useRef<ReturnType<typeof usePngDrag>>(() => undefined)
   const [revealHidden, setRevealHidden] = useState(false)
@@ -2181,7 +2183,7 @@ export function Board({
       box: trackedBox(layer, screenBox(layer)),
     })
   }
-  const playOwner = timelineId ?? selection.slice().reverse().map((id) =>
+  const playOwner = timelineId ?? visible ?? selection.slice().reverse().map((id) =>
     layers.find((layer) => layer.id === id)?.canvasId ?? id)
     .find((id) => transports.some((transport) => !transport.standalone && transport.ownerId === id))
   const selectedTransports = new Set(selection)
@@ -2566,7 +2568,7 @@ export function Board({
             onPlayback={onPlayback}
             onFrame={transport.ownerId === keyOwner ? onFrame : undefined}
             selected={selected} editor={timelineCanvas?.id === transport.ownerId && timelineHost
-              ? { host: timelineHost, name: timelineCanvas.name, rows: timelineRows, onRows: onSelectionChange, onSelect: onSelectPoints, onRename,
+              ? { host: timelineHost, name: timelineCanvas.name, rows: timelineRows, onOrder, onRows: onSelectionChange, onSelect: onSelectPoints, onRename,
                 onVisibility: (id, visible) => onLayerVisibility([id], visible), onMute } : undefined}
             warm={selected && (transport.ownerId === cacheCanvas || transport.ownerId === timelineId)} />
         })}

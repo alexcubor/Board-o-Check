@@ -142,10 +142,6 @@ button {
   color: var(--text);
 }
 
-.properties-list[data-dragging] .properties-layer {
-  transition: translate 150ms ease-out;
-}
-
 .properties-list[data-dragging] .properties-layer[data-moving] {
   position: relative;
   z-index: 1;
@@ -1620,6 +1616,15 @@ button {
 .timeline-ruler > .playback-track {
   width: calc(100% + var(--thumb-size));
   margin-inline: calc(var(--thumb-size) / -2);
+  height: 100%;
+}
+
+.timeline-ruler .playback-timeline {
+  position: absolute;
+  inset-block: 0;
+  inset-inline: calc(var(--thumb-size) / 2 - var(--timeline-inset));
+  width: auto;
+  padding-inline: calc(var(--timeline-inset) - var(--thumb-size) / 2);
 }
 
 .timeline-ruler > .playback-error {
@@ -1676,6 +1681,28 @@ button {
   color: inherit;
   font: inherit;
   text-align: left;
+}
+
+.timeline-label .name-input:focus {
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+}
+
+.timeline-name {
+  touch-action: none;
+}
+
+.timeline-editor[data-dragging] .timeline-row[data-moving] {
+  position: relative;
+  z-index: 2;
+  transition: none;
+  background: var(--accent-hi);
+}
+
+.timeline-editor[data-dragging],
+.timeline-editor[data-dragging] button {
+  cursor: grabbing;
 }
 
 .timeline-name:hover {
@@ -1753,16 +1780,11 @@ button {
   align-items: center;
 }
 
-.timeline-clip .trim-handle {
-  width: 10px;
-  opacity: 0;
-}
-
-.timeline-row[data-selected] .trim-track:not([data-slipping]) .trim-keep {
+.timeline-row[data-selected] .trim-track:not([data-slipping], [data-resize]) .trim-keep {
   cursor: grab;
 }
 
-.timeline-row[data-selected] .trim-track:not([data-slipping]) .trim-keep:active {
+.timeline-row[data-selected] .trim-track:not([data-slipping], [data-resize]) .trim-keep:active {
   cursor: grabbing;
 }
 
@@ -1907,13 +1929,23 @@ button {
 }
 
 .trim-track {
+  touch-action: none;
   flex: 1;
   min-width: 20px;
   height: 12px;
   position: relative;
   margin: 0 5px;
   border-radius: 3px;
+}
+
+.trim-track[data-slipping] {
   background: var(--widget);
+}
+
+.trim-track::before {
+  content: "";
+  position: absolute;
+  inset: 0 -5px;
 }
 
 .trim-keep {
@@ -1924,23 +1956,9 @@ button {
   background: var(--accent);
 }
 
-.trim-handle {
-  position: absolute;
-  top: 50%;
-  left: var(--trim-start);
-  width: 10px;
-  height: 100%;
-  translate: -50% -50%;
-  padding: 0;
-  border: 1px solid var(--panel);
-  border-radius: 3px;
-  background: var(--accent-ring);
+.trim-track[data-resize],
+.trim-track[data-resize] .trim-keep {
   cursor: ew-resize;
-  touch-action: none;
-}
-
-.trim-handle[data-edge='1'] {
-  left: var(--trim-end);
 }
 
 .playback-transport.is-docked > .playback-time {
@@ -3025,7 +3043,7 @@ button {
   color: #ff9a94;
 }
 
-:is(button, a, select, input:not([type="range"]), textarea:not(.text-editor), [role="button"], [role="slider"]):not(.motion-key):focus-visible {
+:is(button, a, select, input:not([type="range"]), textarea:not(.text-editor), [role="button"], [role="slider"]):not(.motion-key, .timeline-name, .timeline-label .name-input):focus-visible {
   background-image: linear-gradient(rgb(255 255 255 / 8%) 0 0);
   box-shadow: none;
   opacity: 1;

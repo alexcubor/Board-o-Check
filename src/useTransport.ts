@@ -33,6 +33,7 @@ function canReachBadge(pointer: Pointer | undefined, badge: DOMRect, obstacle: D
 }
 
 export function useTransport(viewportRef: RefObject<HTMLDivElement | null>) {
+  const [visible, setVisible] = useState<string>()
   const [groups, setGroups] = useState<Record<string, string[]>>({})
   useEffect(() => {
     const viewport = viewportRef.current
@@ -75,6 +76,7 @@ export function useTransport(viewportRef: RefObject<HTMLDivElement | null>) {
         shown?.removeAttribute('data-visible')
         next?.setAttribute('data-visible', '')
         shown = next
+        setVisible(next?.dataset.ownerId)
       }
       if (next) {
         const opacity = next === editing || next === active || next.hasAttribute('data-playing')
@@ -197,5 +199,5 @@ export function useTransport(viewportRef: RefObject<HTMLDivElement | null>) {
       viewport.removeEventListener('focusout', schedule)
     }
   }, [viewportRef])
-  return groups
+  return { groups, visible }
 }
